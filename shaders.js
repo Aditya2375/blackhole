@@ -47,7 +47,6 @@ uniform int   uDiskOn;
 uniform float uStarBrightness;
 uniform float uNebula;
 uniform float uMaxSteps;
-uniform int   uDebug;
 
 uniform samplerCube uSky;      // baked star field, sqrt-encoded radiance
 uniform sampler2D uBB;         // blackbody lookup, log-spaced in temperature
@@ -171,7 +170,7 @@ vec3 diskRadiance(float r, float azim, float bz, float camLapse) {
   // sits in a usable exposure range and g^4 beaming keeps its dynamic range
   // instead of clipping.
   const float T_REF = 6500.0;
-  const float SCALE = 0.09;
+  const float SCALE = 0.8;
   float radiance = pow(T / T_REF, 4.0) * boost * uDiskBrightness * density * SCALE;
   return blackbody(tObs) * radiance;
 }
@@ -282,8 +281,6 @@ void main() {
           float phiCross = phi - h + t * h;
           vec3 pCross = (cos(phiCross) * e1 + sin(phiCross) * e2) * rCross;
           colour += diskRadiance(rCross, atan(pCross.z, pCross.x), bz, camLapse);
-          if (uDebug == 1) { colour = vec3(rCross / 12.0, 0.0, 0.0); transmittance = 0.0; break; }
-          if (uDebug == 2) { colour = vec3(0.0, 0.0, bz * 0.5 + 0.5); transmittance = 0.0; break; }
           transmittance = 0.0;
           break;                       // optically thick: nothing shows through
         }

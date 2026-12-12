@@ -197,7 +197,6 @@ export class Renderer {
     gl.uniform1f(u('uStarBrightness'), state.starBrightness);
     gl.uniform1f(u('uNebula'), state.nebula);
     gl.uniform1f(u('uMaxSteps'), state.maxSteps);
-    gl.uniform1i(u('uDebug'), state.debug || 0);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.lutTex);
     gl.uniform1i(u('uBB'), 0);

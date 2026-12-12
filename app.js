@@ -23,13 +23,13 @@ const defaults = {
   inclination: 8,        // degrees above the disk plane (0 = edge-on)
   azimuth: 28,           // degrees
   fov: 38,               // vertical field of view, degrees
-  exposure: 0.8,
+  exposure: 1.0,
   bloom: 0.18,
   resolutionScale: 0.85,
   maxSteps: 320,
   diskInner: 3.0,        // rs (the ISCO for Schwarzschild)
   diskOuter: 12.0,       // rs
-  diskTemp: 11000,       // kelvin, peak of the profile
+  diskTemp: 7000,        // kelvin, peak of the profile
   diskBrightness: 1.0,
   turbulence: 1.0,
   starBrightness: 1.0,
@@ -40,7 +40,6 @@ const defaults = {
   animate: true,
   autoOrbit: false,
   massLog: 6.0,          // log10(M / Msun), default 10^6
-  debug: 0,
 };
 
 const state = { ...defaults, time: 0, moving: false, clockMode: 'hover', clockTau: 0 };
