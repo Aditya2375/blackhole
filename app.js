@@ -20,7 +20,7 @@ import {
 
 const defaults = {
   distance: 26,          // rs
-  inclination: 82,       // degrees above the disk plane
+  inclination: 8,        // degrees above the disk plane (0 = edge-on)
   azimuth: 28,           // degrees
   fov: 38,               // vertical field of view, degrees
   exposure: 0.8,
@@ -148,7 +148,15 @@ function choice(parent, { key, label, options, onChange }) {
 
 const gObserver = section('Observer');
 slider(gObserver, { key: 'distance', label: 'Distance', min: 1.6, max: 40, step: 0.05, format: (v) => `${v.toFixed(2)} rs` });
-slider(gObserver, { key: 'inclination', label: 'Inclination above disk', min: 0.5, max: 89.5, step: 0.1, format: (v) => `${v.toFixed(1)}°` });
+slider(gObserver, {
+  key: 'inclination',
+  label: 'Inclination',
+  min: 0.5,
+  max: 89.5,
+  step: 0.1,
+  format: (v) => `${v.toFixed(1)}° ${v < 25 ? 'near edge-on' : v > 65 ? 'near face-on' : 'tilted'}`,
+  note: 'Angle above the disk plane: 0° looks along the disk, 90° looks straight down the axis. Near edge-on the near side of the disk crosses in front of the shadow.',
+});
 slider(gObserver, { key: 'azimuth', label: 'Azimuth', min: 0, max: 360, step: 0.5, format: (v) => `${v.toFixed(0)}°` });
 slider(gObserver, { key: 'fov', label: 'Field of view', min: 16, max: 80, step: 0.5, format: (v) => `${v.toFixed(1)}°` });
 toggle(gObserver, { key: 'autoOrbit', label: 'Orbit slowly' });
