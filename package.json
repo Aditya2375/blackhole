@@ -1,0 +1,11 @@
+{
+  "name": "blackhole",
+  "version": "1.0.0",
+  "description": "Relativistic ray tracer for a Schwarzschild black hole: lensing, photon ring, thin accretion disk with Doppler beaming and gravitational redshift, time dilation.",
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "test": "node physics.test.mjs",
+    "serve": "python3 -m http.server 8080"
+  }
+}

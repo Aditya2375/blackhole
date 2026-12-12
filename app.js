@@ -1,0 +1,488 @@
+/*
+ * app.js — interface, camera, readouts and the render loop.
+ *
+ * The physics numbers on screen all come from physics.js, the same module the
+ * test suite checks against closed-form results, so what the panel reports and
+ * what the shader draws share one set of equations.
+ */
+
+import { Renderer } from './renderer.js';
+import { buildStarCubemap } from './starfield.js';
+import {
+  B_CRITICAL, M_SUN, R_ISCO, R_PHOTON_SPHERE,
+  buildBlackbodyLUT, deflectionAngle, formatDuration, formatLength,
+  infallCoordinateTime, infallProperTime, infallRadiusAtProperTime,
+  orbitalPeriod, orbitClockRate, schwarzschildRadiusMetres, shadowAngularRadius,
+  staticClockRate, geometricTimeSeconds, toDegrees,
+} from './physics.js';
+
+/* ------------------------------------------------------------------- state */
+
+const defaults = {
+  distance: 26,          // rs
+  inclination: 82,       // degrees above the disk plane
+  azimuth: 28,           // degrees
+  fov: 38,               // vertical field of view, degrees
+  exposure: 0.8,
+  bloom: 0.18,
+  resolutionScale: 0.85,
+  maxSteps: 320,
+  diskInner: 3.0,        // rs (the ISCO for Schwarzschild)
+  diskOuter: 12.0,       // rs
+  diskTemp: 11000,       // kelvin, peak of the profile
+  diskBrightness: 1.0,
+  turbulence: 1.0,
+  starBrightness: 1.0,
+  nebula: 1.0,
+  lensing: true,
+  beaming: true,
+  diskOn: true,
+  animate: true,
+  autoOrbit: false,
+  massLog: 6.0,          // log10(M / Msun), default 10^6
+  debug: 0,
+};
+
+const state = { ...defaults, time: 0, moving: false, clockMode: 'hover', clockTau: 0 };
+
+// Settings can be seeded from the query string, which makes a view shareable
+// and lets the headless checks drive exact camera positions.
+{
+  const params = new URLSearchParams(location.search);
+  for (const [key, raw] of params.entries()) {
+    if (!(key in defaults)) continue;
+    state[key] = typeof defaults[key] === 'boolean' ? raw === '1' : parseFloat(raw);
+  }
+}
+
+const canvas = document.getElementById('view');
+const panel = document.getElementById('panel');
+const readout = document.getElementById('readout');
+const clockBody = document.getElementById('clock-body');
+const fpsEl = document.getElementById('fps');
+const bootEl = document.getElementById('boot');
+const bootStatus = document.getElementById('boot-status');
+
+window.addEventListener('error', (event) => {
+  const message = `${event.message} (${event.filename}:${event.lineno})`;
+  document.title = `ERROR ${message}`;
+  bootStatus.textContent = message;
+  bootEl.classList.remove('done');
+});
+
+let renderer;
+try {
+  renderer = new Renderer(canvas);
+  renderer.setBlackbodyLUT(buildBlackbodyLUT(512));
+  bootStatus.textContent = 'baking star field';
+  renderer.setSky(buildStarCubemap({ size: 1024, stars: 12000 }));
+} catch (err) {
+  bootStatus.textContent = String(err.message || err);
+  throw err;
+}
+
+/* ------------------------------------------------------------------ controls */
+
+function section(title) {
+  const el = document.createElement('div');
+  el.className = 'group';
+  el.innerHTML = `<h2>${title}</h2>`;
+  panel.appendChild(el);
+  return el;
+}
+
+function slider(parent, { key, label, min, max, step, format, note }) {
+  const wrap = document.createElement('div');
+  wrap.className = 'control';
+  const id = `ctl-${key}`;
+  wrap.innerHTML = `
+    <div class="control-head"><label for="${id}">${label}</label><output for="${id}"></output></div>
+    <input type="range" id="${id}" min="${min}" max="${max}" step="${step}">
+    ${note ? `<div class="note">${note}</div>` : ''}`;
+  parent.appendChild(wrap);
+  const input = wrap.querySelector('input');
+  const out = wrap.querySelector('output');
+  const paint = () => { out.textContent = format(state[key]); };
+  input.value = state[key];
+  paint();
+  input.addEventListener('input', () => {
+    state[key] = parseFloat(input.value);
+    paint();
+    updateReadout();
+    state.moving = true;
+  });
+  return { input, paint };
+}
+
+function toggle(parent, { key, label, onChange }) {
+  const wrap = document.createElement('label');
+  wrap.className = 'switch';
+  wrap.innerHTML = `<span>${label}</span><input type="checkbox"><i class="track"></i>`;
+  parent.appendChild(wrap);
+  const input = wrap.querySelector('input');
+  input.checked = state[key];
+  input.addEventListener('change', () => {
+    state[key] = input.checked;
+    if (onChange) onChange(input.checked);
+    updateReadout();
+  });
+  return input;
+}
+
+function choice(parent, { key, label, options, onChange }) {
+  const wrap = document.createElement('div');
+  wrap.className = 'control';
+  const id = `ctl-${key}`;
+  wrap.innerHTML = `<div class="control-head"><label for="${id}">${label}</label></div>
+    <select id="${id}">${options.map((o) => `<option value="${o.value}">${o.text}</option>`).join('')}</select>`;
+  parent.appendChild(wrap);
+  const select = wrap.querySelector('select');
+  select.value = String(state[key]);
+  select.addEventListener('change', () => {
+    state[key] = parseFloat(select.value);
+    if (onChange) onChange(state[key]);
+    updateReadout();
+  });
+  return select;
+}
+
+const gObserver = section('Observer');
+slider(gObserver, { key: 'distance', label: 'Distance', min: 1.6, max: 40, step: 0.05, format: (v) => `${v.toFixed(2)} rs` });
+slider(gObserver, { key: 'inclination', label: 'Inclination above disk', min: 0.5, max: 89.5, step: 0.1, format: (v) => `${v.toFixed(1)}°` });
+slider(gObserver, { key: 'azimuth', label: 'Azimuth', min: 0, max: 360, step: 0.5, format: (v) => `${v.toFixed(0)}°` });
+slider(gObserver, { key: 'fov', label: 'Field of view', min: 16, max: 80, step: 0.5, format: (v) => `${v.toFixed(1)}°` });
+toggle(gObserver, { key: 'autoOrbit', label: 'Orbit slowly' });
+
+const gHole = section('Black hole');
+choice(gHole, {
+  key: 'massLog',
+  label: 'Mass',
+  options: [
+    { value: 0.7, text: '5 M☉  stellar' },
+    { value: 1.3, text: '20 M☉  stellar' },
+    { value: 6.63, text: '4.3 x 10^6 M☉  Sgr A*' },
+    { value: 9.81, text: '6.5 x 10^9 M☉  M87*' },
+    { value: 6.0, text: '10^6 M☉  custom' },
+  ],
+});
+slider(gHole, { key: 'massLog', label: 'log10 mass (M☉)', min: 0, max: 10, step: 0.01, format: (v) => v.toFixed(2) });
+
+const gDisk = section('Accretion disk');
+slider(gDisk, { key: 'diskInner', label: 'Inner edge', min: 1.6, max: 12, step: 0.05, format: (v) => `${v.toFixed(2)} rs`, note: 'The ISCO sits at 3 rs (6M). Inside it no circular orbit exists.' });
+slider(gDisk, { key: 'diskOuter', label: 'Outer edge', min: 4, max: 40, step: 0.1, format: (v) => `${v.toFixed(1)} rs` });
+slider(gDisk, { key: 'diskTemp', label: 'Peak temperature', min: 2000, max: 30000, step: 100, format: (v) => `${(v / 1000).toFixed(1)} kK` });
+slider(gDisk, { key: 'diskBrightness', label: 'Brightness', min: 0, max: 4, step: 0.02, format: (v) => v.toFixed(2) });
+slider(gDisk, { key: 'turbulence', label: 'Turbulence', min: 0, max: 1, step: 0.01, format: (v) => v.toFixed(2) });
+
+const gPhysics = section('Physics');
+toggle(gPhysics, { key: 'lensing', label: 'Gravitational lensing' });
+toggle(gPhysics, { key: 'beaming', label: 'Doppler beaming + redshift' });
+toggle(gPhysics, { key: 'diskOn', label: 'Accretion disk' });
+toggle(gPhysics, { key: 'animate', label: 'Animate disk' });
+
+const gRender = section('Render');
+slider(gRender, { key: 'exposure', label: 'Exposure', min: 0.05, max: 4, step: 0.01, format: (v) => v.toFixed(2) });
+slider(gRender, { key: 'bloom', label: 'Glare', min: 0, max: 2, step: 0.01, format: (v) => v.toFixed(2) });
+slider(gRender, { key: 'starBrightness', label: 'Stars', min: 0, max: 3, step: 0.02, format: (v) => v.toFixed(2) });
+slider(gRender, { key: 'nebula', label: 'Nebula', min: 0, max: 3, step: 0.02, format: (v) => v.toFixed(2) });
+slider(gRender, { key: 'resolutionScale', label: 'Resolution', min: 0.3, max: 1, step: 0.05, format: (v) => `${Math.round(v * 100)}%` });
+slider(gRender, { key: 'maxSteps', label: 'Integration steps', min: 80, max: 900, step: 10, format: (v) => v.toFixed(0), note: 'Upper bound per ray. Higher resolves the photon ring more finely.' });
+
+const actions = document.createElement('div');
+actions.className = 'actions';
+actions.innerHTML = `<button class="ghost" id="btn-reset">Reset</button><button class="ghost" id="btn-check">Run physics checks</button>`;
+panel.appendChild(actions);
+
+const checkOut = document.createElement('div');
+checkOut.className = 'control';
+checkOut.style.display = 'none';
+checkOut.innerHTML = '<div class="note" id="check-list"></div>';
+panel.appendChild(checkOut);
+
+document.getElementById('btn-reset').addEventListener('click', () => {
+  Object.assign(state, defaults);
+  document.querySelectorAll('#panel input[type=range]').forEach((input) => {
+    const key = input.id.replace('ctl-', '');
+    if (key in defaults) { input.value = state[key]; input.dispatchEvent(new Event('input')); }
+  });
+  document.querySelectorAll('#panel input[type=checkbox]').forEach((input) => {
+    const key = input.closest('.switch').querySelector('span').textContent;
+  });
+  document.querySelectorAll('#panel select').forEach((sel) => {
+    const key = sel.id.replace('ctl-', '');
+    if (key in defaults) { sel.value = String(state[key]); sel.dispatchEvent(new Event('change')); }
+  });
+  document.querySelectorAll('#panel input[type=checkbox]').forEach((input, i) => {
+    const keys = ['autoOrbit', 'lensing', 'beaming', 'diskOn', 'animate'];
+    if (keys[i] !== undefined) { input.checked = state[keys[i]]; }
+  });
+  state.time = 0;
+  updateReadout();
+});
+
+document.getElementById('btn-check').addEventListener('click', () => {
+  checkOut.style.display = 'block';
+  const list = document.getElementById('check-list');
+  const results = runChecks();
+  list.innerHTML = results.map((r) =>
+    `<div class="row ${r.ok ? '' : 'warn'}"><span>${r.name}</span><span>${r.value}</span></div>`
+  ).join('');
+});
+
+function runChecks() {
+  const out = [];
+  const crit = B_CRITICAL;
+  const deflection = deflectionAngle(50);
+  const theory = 2 / 50 + (15 * Math.PI) / (16 * 2500);
+  out.push({
+    name: 'deflection at b = 50 rs',
+    ok: Math.abs(deflection / theory - 1) < 2e-3,
+    value: `${deflection.toExponential(3)} vs ${theory.toExponential(3)}`,
+  });
+  const shadow = shadowAngularRadius(state.distance);
+  out.push({
+    name: 'shadow radius at camera',
+    ok: shadow > 0 && shadow < Math.PI / 2,
+    value: `${toDegrees(shadow).toFixed(3)}°`,
+  });
+  out.push({
+    name: 'critical impact parameter',
+    ok: Math.abs(crit - 2.598076) < 1e-5,
+    value: `${crit.toFixed(6)} rs`,
+  });
+  out.push({
+    name: 'ISCO clock rate',
+    ok: Math.abs(orbitClockRate(R_ISCO) - Math.SQRT1_2) < 1e-9,
+    value: `${orbitClockRate(R_ISCO).toFixed(6)}`,
+  });
+  out.push({
+    name: 'photon sphere',
+    ok: Math.abs(R_PHOTON_SPHERE - 1.5) < 1e-12,
+    value: '1.5 rs',
+  });
+  return out;
+}
+
+/* ------------------------------------------------------------------ readout */
+
+function massKg() {
+  return Math.pow(10, state.massLog) * M_SUN;
+}
+
+function updateReadout() {
+  const m = massKg();
+  const rs = schwarzschildRadiusMetres(m);
+  const timeUnit = geometricTimeSeconds(m);           // seconds per geometric M
+  const rCam = state.distance;
+  const shadowDeg = toDegrees(2 * shadowAngularRadius(rCam));
+  const iscoPeriod = orbitalPeriod(R_ISCO) * timeUnit;
+  const rows = [
+    ['horizon  rs', formatLength(rs)],
+    ['camera', `${rCam.toFixed(2)} rs = ${formatLength(rCam * rs)}`],
+    ['shadow diameter', `${shadowDeg.toFixed(2)}°`],
+    ['clock at camera', `${staticClockRate(rCam).toFixed(5)} x distant`],
+    ['photon sphere', `1.5 rs = ${formatLength(1.5 * rs)}`],
+    ['ISCO orbit', formatDuration(iscoPeriod)],
+    ['disk peak T', `${(state.diskTemp / 1000).toFixed(1)} kK`],
+    ['disk inner edge', `${state.diskInner.toFixed(2)} rs = ${formatLength(state.diskInner * rs)}`],
+  ];
+  readout.innerHTML = `<h2>Physical state</h2>` + rows.map(
+    ([k, v]) => `<div class="row"><span>${k}</span><span>${v}</span></div>`
+  ).join('');
+}
+
+/* ------------------------------------------------------------------- clocks */
+
+const clockSelect = document.getElementById('clock-mode');
+clockSelect.addEventListener('change', () => {
+  state.clockMode = clockSelect.value;
+  state.clockTau = 0;
+  updateClocks();
+});
+
+function updateClocks() {
+  const m = massKg();
+  const timeUnit = geometricTimeSeconds(m);
+  const r = state.distance;
+
+  if (state.clockMode === 'hover') {
+    const rate = staticClockRate(r);
+    clockBody.innerHTML = `
+      <div class="clock-line"><span>hovering at</span><span>${r.toFixed(2)} rs</span></div>
+      <div class="clock-line"><span>dτ / dt</span><span>${rate.toFixed(6)}</span></div>
+      <div class="clock-line"><span>1 s here =</span><span>${(1 / rate).toFixed(4)} s distant</span></div>
+      <div class="clock-line"><span>redshift 1+z</span><span>${(1 / rate).toFixed(4)}</span></div>
+      <div class="note">A clock parked at fixed radius runs slow by sqrt(1 - rs/r). Nothing free-falls here; holding station costs thrust.</div>`;
+  } else if (state.clockMode === 'orbit') {
+    const rate = orbitClockRate(r);
+    const period = orbitalPeriod(r) * timeUnit;
+    clockBody.innerHTML = `
+      <div class="clock-line"><span>circular orbit at</span><span>${r.toFixed(2)} rs</span></div>
+      <div class="clock-line"><span>dτ / dt</span><span>${rate > 0 ? rate.toFixed(6) : 'no orbit'}</span></div>
+      <div class="clock-line"><span>1 orbit takes</span><span>${formatDuration(period)}</span></div>
+      <div class="clock-line"><span>orbital speed</span><span>${r > 1.5 ? Math.sqrt(0.5 / r).toFixed(4) + ' c' : '—'}</span></div>
+      <div class="note">Circular orbits stop existing below r = 1.5 rs, where the orbital speed reaches c. At the ISCO the clock runs at 0.7071 of distant time.</div>`;
+  } else {
+    const r0 = 50;
+    const tau = state.clockTau;
+    const radius = infallRadiusAtProperTime(r0, tau);
+    const t = infallCoordinateTime(r0, radius);
+    const rate = 1 / (1 / Math.max(1 - 1 / radius, 1e-6));
+    const progress = Math.min(1, tau / infallProperTime(r0, 1));
+    clockBody.innerHTML = `
+      <div class="clock-line"><span>probe clock τ</span><span>${(tau * timeUnit / 1e3).toFixed(3)} ks</span></div>
+      <div class="clock-line"><span>distant clock t</span><span>${(t * timeUnit / 1e3).toFixed(3)} ks</span></div>
+      <div class="clock-line"><span>radius</span><span>${radius.toFixed(3)} rs</span></div>
+      <div class="clock-line"><span>dt / dτ</span><span>${(1 / Math.max(1 - 1 / radius, 1e-6)).toFixed(3)}</span></div>
+      <div class="clock-bar"><i style="width:${(progress * 100).toFixed(1)}%"></i></div>
+      <div class="note">Falling from rest at 50 rs. The probe reaches the horizon in finite proper time; the distant clock reading runs away, which is why an outside observer never sees it cross.</div>`;
+  }
+}
+
+/* ------------------------------------------------------------------- camera */
+
+function cameraPosition() {
+  const r = state.distance;
+  const inc = (state.inclination * Math.PI) / 180;
+  const az = (state.azimuth * Math.PI) / 180;
+  return [
+    r * Math.cos(inc) * Math.cos(az),
+    r * Math.sin(inc),
+    r * Math.cos(inc) * Math.sin(az),
+  ];
+}
+
+let dragging = false;
+let lastPointer = { x: 0, y: 0 };
+
+canvas.addEventListener('pointerdown', (e) => {
+  dragging = true;
+  lastPointer = { x: e.clientX, y: e.clientY };
+  canvas.setPointerCapture(e.pointerId);
+});
+canvas.addEventListener('pointerup', (e) => {
+  dragging = false;
+  canvas.releasePointerCapture(e.pointerId);
+});
+canvas.addEventListener('pointermove', (e) => {
+  if (!dragging) return;
+  const dx = e.clientX - lastPointer.x;
+  const dy = e.clientY - lastPointer.y;
+  lastPointer = { x: e.clientX, y: e.clientY };
+  state.azimuth = (state.azimuth + dx * 0.35 + 360) % 360;
+  state.inclination = Math.min(89.5, Math.max(0.5, state.inclination - dy * 0.2));
+  state.moving = true;
+  syncSlider('azimuth');
+  syncSlider('inclination');
+});
+
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  const factor = Math.exp(e.deltaY * 0.0012);
+  state.distance = Math.min(40, Math.max(1.6, state.distance * factor));
+  state.moving = true;
+  syncSlider('distance');
+}, { passive: false });
+
+function syncSlider(key) {
+  const input = document.getElementById(`ctl-${key}`);
+  if (!input) return;
+  input.value = state[key];
+  const out = input.parentElement.querySelector('output');
+  if (out) {
+    if (key === 'distance') out.textContent = `${state.distance.toFixed(2)} rs`;
+    if (key === 'inclination') out.textContent = `${state.inclination.toFixed(1)}°`;
+    if (key === 'azimuth') out.textContent = `${state.azimuth.toFixed(0)}°`;
+  }
+}
+
+window.addEventListener('keydown', (e) => {
+  if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+  if (e.code === 'Space') {
+    e.preventDefault();
+    state.animate = !state.animate;
+    updateReadout();
+  } else if (e.key === 'h' || e.key === 'H') {
+    document.body.classList.toggle('ui-hidden');
+  } else if (e.key === 'r' || e.key === 'R') {
+    document.getElementById('btn-reset').click();
+  }
+});
+
+document.getElementById('toggle-panel').addEventListener('click', (e) => {
+  const hidden = panel.classList.toggle('hidden');
+  e.currentTarget.setAttribute('aria-expanded', String(!hidden));
+});
+
+/* --------------------------------------------------------------- main loop */
+
+let last = performance.now();
+let fpsAccum = 0;
+let fpsFrames = 0;
+
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+
+  if (state.animate) state.time += dt;
+  if (state.autoOrbit) {
+    state.azimuth = (state.azimuth + dt * 6) % 360;
+    state.moving = true;
+    syncSlider('azimuth');
+  }
+  if (state.clockMode === 'infall') {
+    state.clockTau += dt * 0.35;
+    if (state.clockTau > infallProperTime(50, 1.001)) state.clockTau = 0;
+  }
+
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  renderer.resize(window.innerWidth, window.innerHeight, dpr, state.resolutionScale);
+
+  const camPos = cameraPosition();
+  renderer.render({
+    ...state,
+    camPos,
+    moving: state.moving || state.animate,
+  });
+  state.moving = false;
+
+  fpsAccum += dt;
+  fpsFrames++;
+  if (fpsAccum > 0.5) {
+    const fps = fpsFrames / fpsAccum;
+    fpsEl.textContent = `${fps.toFixed(0)} fps · ${renderer.accumCount} samples`;
+    fpsAccum = 0;
+    fpsFrames = 0;
+  }
+  if (state.clockMode === 'infall') updateClocks();
+  requestAnimationFrame(frame);
+}
+
+updateReadout();
+updateClocks();
+requestAnimationFrame(frame);
+setTimeout(() => bootEl.classList.add('done'), 260);
+
+// expose a little state for the headless checks
+window.__blackhole = { state, renderer, cameraPosition };
+
+// ?probe=1 writes image statistics into the title so a headless run can be
+// checked without opening a browser window.
+if (new URLSearchParams(location.search).has('probe')) {
+  let n = 0;
+  const probe = () => {
+    n++;
+    if (n < 24) { requestAnimationFrame(probe); return; }
+    const { data, width, height } = renderer.readFinal();
+    let sum = 0, max = 0, lit = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      const l = 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
+      sum += l;
+      if (l > max) max = l;
+      if (l > 6) lit++;
+    }
+    const px = width * height;
+    document.title = `PROBE mean=${(sum / px).toFixed(2)} max=${max.toFixed(0)} lit=${(100 * lit / px).toFixed(1)}% size=${width}x${height} samples=${renderer.accumCount}`;
+  };
+  requestAnimationFrame(probe);
+}
