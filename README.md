@@ -5,7 +5,8 @@ photon path integrated through curved spacetime; the disk is a thin accretion
 disk at its own temperature, with the Doppler beaming and gravitational
 redshift that most film renders leave out.
 
-Live: (link added on first deploy)
+Live: **https://event-horizon.surge.sh**
+Repo: https://github.com/Aditya2375/blackhole
 Tests: `node physics.test.mjs` — 35 checks against closed-form results.
 
 ## What is actually being computed
