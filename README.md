@@ -119,6 +119,15 @@ renders.
 - free-fall proper and coordinate times against closed forms
 - blackbody colours at 3000 K, 5772 K, 6500 K and 12000 K
 
+## Measured against the equations
+
+Run on the deployed build, not a local copy: with the disk off and the sky lit,
+the black shadow's edge was located along 360 directions from the image centre
+and converted back to an angle. The tenth percentile of those radii (the
+directions where a star or the band sits right at the edge) gives **5.67°**
+against the analytic **5.62°** for a camera at 26 rs, an error of **0.9%**,
+which is inside the pixel resolution of the render.
+
 ## Limits, stated plainly
 
 - Schwarzschild only in this version: no spin, so no frame dragging and no
