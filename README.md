@@ -6,7 +6,7 @@ disk is a thin accretion disk at its own temperature, sitting on the innermost
 stable orbit for that spin, with the Doppler beaming and gravitational redshift
 that most film renders leave out.
 
-Live: **https://event-horizon.surge.sh**
+Live: **https://blackhole-one-sigma.vercel.app**
 Repo: https://github.com/Aditya2375/blackhole
 Tests: `node kerr.test.mjs && node physics.test.mjs` — closed-form checks on both
 the Schwarzschild and the Kerr geometry.
