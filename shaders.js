@@ -1,14 +1,21 @@
 /*
  * shaders.js — GLSL for the relativistic ray tracer.
  *
- * Pass 1 integrates one photon path per pixel through Schwarzschild spacetime
- * with RK4 on the orbit equation
+ * Pass 1 integrates one photon path per pixel through Kerr spacetime in
+ * Boyer-Lindquist coordinates (units G = c = M = 1) with RK4 on the separated
+ * geodesic equations
  *
- *     u'' = -u + 3M u^2          u = 1/r, M = 1/2 in units of rs
+ *     (dr/dtau)^2     = R(r),     (dtheta/dtau)^2 = Theta(theta)
+ *     R     = (E(r^2+a^2) - aL)^2 - Delta((L - aE)^2 + Q)
+ *     Theta = Q + cos^2(theta) (a^2 E^2 - L^2/sin^2(theta))
  *
- * shades the thin disk at every equatorial crossing using the redshift factor
- * g = nu_obs / nu_emit taken from the photon's conserved quantities, and
- * samples the sky along the asymptotic direction. Pass 2 isolates the bright
+ * with the signs tracked through the turning points, so a spinning hole's
+ * frame dragging, its D-shaped shadow and its ISCO all come out of the same
+ * integrator. At a = 0 it reduces to the Schwarzschild renderer it grew from.
+ *
+ * Shades the thin disk at every equatorial crossing using the redshift factor
+ * g = nu_obs / nu_emit for a circular Kerr geodesic, and samples the sky along
+ * the asymptotic direction. Pass 2 isolates the bright
  * parts for glare, pass 3 blurs them, pass 4 accumulates, tonemaps and dithers.
  */
 
@@ -27,35 +34,36 @@ out vec4 fragColor;
 
 uniform vec2  uResolution;
 uniform vec2  uJitter;
-uniform vec3  uCamPos;
+uniform vec3  uCamPos;          // world position, units of M
 uniform vec3  uCamRight;
 uniform vec3  uCamUp;
 uniform vec3  uCamFwd;
 uniform float uTanHalfFov;
 
-uniform float uDiskInner;      // rs
-uniform float uDiskOuter;      // rs
+uniform float uSpin;           // a = J/M^2, |a| <= 0.998
+uniform float uDiskInner;      // M
+uniform float uDiskOuter;      // M
 uniform float uDiskTemp;       // peak temperature, kelvin
 uniform float uDiskBrightness;
 uniform float uTurbulence;
 uniform float uTime;
 
-uniform int   uBeaming;        // 1 = apply g^4 intensity and colour shift
-uniform int   uLensing;        // 1 = integrate geodesics, 0 = straight rays
+uniform int   uBeaming;
+uniform int   uLensing;
 uniform int   uDiskOn;
 
 uniform float uStarBrightness;
 uniform float uNebula;
 uniform float uMaxSteps;
+uniform int   uDebug;
 
-uniform samplerCube uSky;      // baked star field, sqrt-encoded radiance
-uniform sampler2D uBB;         // blackbody lookup, log-spaced in temperature
+uniform samplerCube uSky;
+uniform sampler2D uBB;
 uniform float uBBMin;
 uniform float uBBMax;
 
-const float RS = 1.0;
-const float MM = 0.5;          // geometric mass in units of rs
 const float PI = 3.14159265359;
+const float HALF_PI = 1.57079632679;
 const vec3  AXIS = vec3(0.0, 1.0, 0.0);
 
 /* ---------------------------------------------------------------- hash noise */
@@ -71,13 +79,6 @@ float hash13(vec3 p) {
   p = fract(p * 0.1031);
   p += dot(p, p.yzx + 33.33);
   return fract((p.x + p.y) * p.z);
-}
-
-vec3 hash33(vec3 p) {
-  p = vec3(dot(p, vec3(127.1, 311.7, 74.7)),
-           dot(p, vec3(269.5, 183.3, 246.1)),
-           dot(p, vec3(113.5, 271.9, 124.6)));
-  return fract(sin(p) * 43758.5453123);
 }
 
 float vnoise(vec3 p) {
@@ -119,14 +120,14 @@ vec3 blackbody(float temperature) {
 
 vec3 sky(vec3 dir) {
   vec3 c = texture(uSky, dir).rgb;
-  return c * c * uStarBrightness;   // stored as sqrt(radiance)
+  return c * c * uStarBrightness;
 }
 
 /* ---------------------------------------------------------------------- disk */
 
 // Novikov-Thorne / Shakura-Sunyaev thin-disk temperature:
-//   T(r) = T_peak * [ (r_in/r)^3 (1 - sqrt(r_in/r)) / f_max ]^(1/4),
-// peaking at r = (49/36) r_in.
+//   T(r) = T_peak * [ (r_in/r)^3 (1 - sqrt(r_in/r)) / f_max ]^(1/4)
+// peaking at r = (49/36) r_in, so the inner edge is never the brightest ring.
 float diskTemperature(float r, float rIn, float tPeak) {
   if (r <= rIn) return 0.0;
   float x = rIn / r;
@@ -135,62 +136,73 @@ float diskTemperature(float r, float rIn, float tPeak) {
   return tPeak * pow(f / fMax, 0.25);
 }
 
-// Differential rotation shears the gas into spirals, so the pattern is
-// advected at the local Keplerian angular velocity instead of spinning rigidly.
-float diskTexture(float r, float phi) {
-  float omega = sqrt(MM / (r * r * r));
+// Keplerian shear in Kerr: Omega = 1 / (r^{3/2} + a), so the pattern is
+// advected at the local orbital rate and the inner gas laps the outer gas.
+float diskTexture(float r, float phi, float a) {
+  float omega = 1.0 / (pow(r, 1.5) + a);
   float swirl = phi - omega * uTime * 9.0;
-  vec3 q = vec3(cos(swirl) * 2.0, sin(swirl) * 2.0, log(r) * 6.0);
+  vec3 q = vec3(cos(swirl) * 2.0, sin(swirl) * 2.0, log(max(r, 1e-3)) * 6.0);
   float n = fbm(q, 4);
   float n2 = fbm(q * 3.1 + 5.0, 3);
   return mix(1.0, (0.55 + 0.9 * n) * (0.75 + 0.5 * n2), uTurbulence);
 }
 
-vec3 diskRadiance(float r, float azim, float bz, float camLapse) {
+// Observed-to-emitted frequency ratio for a circular geodesic emitter at the
+// equator, seen by the ZAMO camera:
+//     g = (1 - omega_obs b) / ( alpha_obs (1 - Omega b) / sqrt(-(g_tt + 2 Omega g_tphi + Omega^2 g_phiphi)) )
+// with b = L/E of the photon. In the Schwarzschild limit this is the familiar
+// sqrt(1 - 3M/r) / (sqrt(1 - 2M/r_obs)(1 - Omega b)).
+vec3 diskRadiance(float r, float azim, float b, float alphaCam, float omegaCam, float a) {
   float T = diskTemperature(r, uDiskInner, uDiskTemp);
   if (T <= 0.0) return vec3(0.0);
 
-  float edgeIn = smoothstep(0.0, 0.05, (r - uDiskInner) / uDiskInner);
+  float edgeIn = smoothstep(0.0, 0.05, (r - uDiskInner) / max(uDiskInner, 1e-3));
   float edgeOut = 1.0 - smoothstep(0.45, 1.0, r / uDiskOuter);
-  float density = diskTexture(r, azim) * edgeIn * edgeOut;
+  float density = diskTexture(r, azim, a) * edgeIn * edgeOut;
 
-  // g = nu_obs / nu_emit for a circular geodesic emitter seen by a static
-  // observer at the camera:
-  //   g = sqrt(1 - 3M/r) / ( sqrt(1 - rs/r_cam) * (1 - Omega * b_z) )
-  float omega = sqrt(MM / (r * r * r));
-  float g = sqrt(max(1.0 - 3.0 * MM / r, 1e-6)) / (camLapse * max(1.0 - omega * bz, 1e-4));
+  float omegaEmit = 1.0 / (pow(r, 1.5) + a);
+  float gttE = -(1.0 - 2.0 / r);
+  float gtpE = -2.0 * a / r;
+  float gppE = r * r + a * a + 2.0 * a * a / r;
+  float emitNorm = -(gttE + 2.0 * omegaEmit * gtpE + omegaEmit * omegaEmit * gppE);
+  float g = (1.0 - omegaCam * b)
+          / (alphaCam * max(1.0 - omegaEmit * b, 1e-4) / sqrt(max(emitNorm, 1e-6)));
 
   float boost = 1.0;
   float tObs = T;
   if (uBeaming == 1) {
-    boost = g * g * g * g;          // I_obs = g^4 I_emit (bolometric)
-    tObs = g * T;                   // colour shift of the blackbody
+    boost = g * g * g * g;
+    tObs = g * T;
   }
-  // Absolute scale: a blackbody at T_ref renders at unit radiance, so the disk
-  // sits in a usable exposure range and g^4 beaming keeps its dynamic range
-  // instead of clipping.
   const float T_REF = 6500.0;
   const float SCALE = 0.8;
   float radiance = pow(T / T_REF, 4.0) * boost * uDiskBrightness * density * SCALE;
-  return blackbody(tObs) * radiance;
+  return blackbody(max(tObs, 1.0)) * radiance;
+}
+
+/* ------------------------------------------------------- Kerr geodesic pieces */
+
+// R(r) for the separated radial equation (M = 1).
+float radialPotential(float r, float E, float L, float Q, float a) {
+  float delta = r * r - 2.0 * r + a * a;
+  float first = E * (r * r + a * a) - a * L;
+  return first * first - delta * ((L - a * E) * (L - a * E) + Q);
+}
+
+// Theta(theta) for the separated polar equation.
+float polarPotential(float th, float E, float L, float Q, float a) {
+  float s = sin(th);
+  float c = cos(th);
+  return Q + c * c * (a * a * E * E - (L * L) / max(s * s, 1e-9));
+}
+
+float dPhiDtau(float r, float th, float E, float L, float a) {
+  float s = sin(th);
+  float delta = r * r - 2.0 * r + a * a;
+  return ((delta - a * a * s * s) * L + 2.0 * a * r * E) / (delta * max(s * s, 1e-9));
 }
 
 /* ---------------------------------------------------------------------- main */
-
-void rk4(inout float u, inout float du, float h) {
-  float a = -u + 3.0 * MM * u * u;
-  float u2 = u + 0.5 * h * du;
-  float d2 = du + 0.5 * h * a;
-  float a2 = -u2 + 3.0 * MM * u2 * u2;
-  float u3 = u + 0.5 * h * d2;
-  float d3 = du + 0.5 * h * a2;
-  float a3 = -u3 + 3.0 * MM * u3 * u3;
-  float u4 = u + h * d3;
-  float d4 = du + h * a3;
-  float a4 = -u4 + 3.0 * MM * u4 * u4;
-  u += (h / 6.0) * (du + 2.0 * d2 + 2.0 * d3 + d4);
-  du += (h / 6.0) * (a + 2.0 * a2 + 2.0 * a3 + a4);
-}
 
 void main() {
   vec2 frag = gl_FragCoord.xy + uJitter;
@@ -201,108 +213,169 @@ void main() {
     + uCamRight * (ndc.x * aspect * uTanHalfFov)
     + uCamUp * (ndc.y * uTanHalfFov));
 
-  vec3 ro = uCamPos;
-  float r0 = length(ro);
-  vec3 e1 = ro / r0;
-  float cosA = dot(dir, e1);
-  float sinA = length(cross(dir, e1));
-  float camLapse = sqrt(max(1.0 - RS / r0, 1e-6));
+  float a = uSpin;
+  vec3 pos = uCamPos;
+  float r0 = max(length(pos), 1e-3);
+  float cosT0 = clamp(pos.y / r0, -1.0, 1.0);
+  float th0 = acos(cosT0);
+  float ph0 = atan(pos.z, pos.x);
+  float sinT0 = sin(th0);
+
+  // Local sky frame at the camera: radial, polar and azimuthal unit vectors.
+  vec3 rhat = vec3(sinT0 * cos(ph0), cosT0, sinT0 * sin(ph0));
+  vec3 that = vec3(cosT0 * cos(ph0), -sinT0, cosT0 * sin(ph0));
+  vec3 phat = vec3(-sin(ph0), 0.0, cos(ph0));
+  float nR = dot(dir, rhat);
+  float nT = dot(dir, that);
+  float nP = dot(dir, phat);
+
+  // ZAMO frame: the observer that is not rotating with respect to the distant
+  // stars. It exists all the way down to the horizon, so the camera can be
+  // placed anywhere outside it.
+  float Sigma0 = r0 * r0 + a * a * cosT0 * cosT0;
+  float Delta0 = r0 * r0 - 2.0 * r0 + a * a;
+  float A0 = (r0 * r0 + a * a) * (r0 * r0 + a * a) - a * a * Delta0 * sinT0 * sinT0;
+  float alphaCam = sqrt(max(Sigma0 * Delta0 / max(A0, 1e-9), 1e-8));
+  float omegaCam = 2.0 * a * r0 / max(A0, 1e-9);
+  float gpp0 = A0 * sinT0 * sinT0 / max(Sigma0, 1e-9);
+  float gtt0 = -(1.0 - 2.0 * r0 / max(Sigma0, 1e-9));
+  float gtp0 = -2.0 * a * r0 * sinT0 * sinT0 / max(Sigma0, 1e-9);
+  float sqgpp0 = sqrt(max(gpp0, 1e-9));
+  float pT = (1.0 + omegaCam * nP / sqgpp0) / alphaCam;
+  float pP = omegaCam / alphaCam + nP / sqgpp0;
+  float E = -(gtt0 * pT + gtp0 * pP);
+  float L = gtp0 * pT + gpp0 * pP;
+  float pTheta = sqrt(max(Sigma0, 1e-9)) * nT;
+  float Q = pTheta * pTheta + cosT0 * cosT0 * (-a * a * E * E + L * L / max(sinT0 * sinT0, 1e-9));
+  float bImpact = L / max(E, 1e-6);
+
+  float rPlus = 1.0 + sqrt(max(0.0, 1.0 - a * a));
+  float escapeR = max(220.0, 4.0 * r0);
 
   vec3 colour = vec3(0.0);
-  float transmittance = 1.0;
   bool captured = false;
-  vec3 escapeDir = dir;
+  bool done = false;
 
-  // Radial rays and the lensing-off reference both follow a straight line,
-  // which is exact for a radial null geodesic in Schwarzschild coordinates.
-  if (uLensing == 0 || sinA < 1e-4) {
-    if (abs(dir.y) > 1e-6) {
-      float tc = -ro.y / dir.y;
+  if (uLensing == 0) {
+    // Reference view: straight rays, flat disk. Exact only when the hole is
+    // switched off, which is the point of the comparison.
+    if (uDiskOn == 1 && abs(dir.y) > 1e-6) {
+      float tc = -pos.y / dir.y;
       if (tc > 0.0) {
-        vec3 p = ro + dir * tc;
-        float r = length(p);
-        if (uDiskOn == 1 && r > uDiskInner && r < uDiskOuter) {
-          colour += diskRadiance(r, atan(p.z, p.x), 0.0, camLapse) * transmittance;
-          transmittance = 0.0;
+        vec3 p = pos + dir * tc;
+        float rr = length(p);
+        if (rr > uDiskInner && rr < uDiskOuter) {
+          colour = diskRadiance(rr, atan(p.z, p.x), 0.0, 1.0, 0.0, a);
+          done = true;
         }
       }
     }
-    if (cosA < 0.0 && r0 * (1.0 - 1.0 / r0) > 0.0) {
-      // a ray aimed straight at the hole is swallowed
-      float tHorizon = (r0 - RS) / max(-cosA, 1e-6);
-      if (transmittance > 0.0 && tHorizon > 0.0) captured = true;
-    }
-    escapeDir = dir;
-  } else {
-    vec3 e2 = normalize(dir - cosA * e1);
-    float b = r0 * sinA / sqrt(max(1.0 - RS / r0, 1e-6));
-    // L/E = b * (e1 x e2); its projection on the disk axis drives the Doppler term.
-    float bz = b * dot(cross(e1, e2), AXIS);
-
-    float u = 1.0 / r0;
-    float duSq = max(1.0 / (b * b) - u * u * (1.0 - RS * u), 0.0);
-    float du = (cosA >= 0.0 ? -1.0 : 1.0) * sqrt(duSq);
-
-    float phi = 0.0;
-    float yPrev = ro.y;
-    float uPrev = u;
-    vec3 pPrev = ro;
-    bool exhausted = true;
-
-    for (float i = 0.0; i < 4096.0; i += 1.0) {
-      if (i >= uMaxSteps) break;
-      // Fixed step in the sweep angle: the orbit equation's own scale is of
-      // order one radian, so this resolves the strong field without tying the
-      // step to how fast u happens to be moving.
-      float h = u > 0.08 ? 0.014 : 0.026;
-
-      float uOld = u, duOld = du;
-      rk4(u, du, h);
-
-      if (u >= 1.0) { captured = true; exhausted = false; break; }
-
-      if (u <= 0.0) {
-        // Escaped inside this step; solve for the exact sweep to infinity.
-        phi += clamp(-uOld / duOld, 0.0, h);
-        escapeDir = normalize(cos(phi) * e1 + sin(phi) * e2);
-        exhausted = false;
-        break;
-      }
-
-      phi += h;
-      vec3 p = (cos(phi) * e1 + sin(phi) * e2) / u;
-      float y = p.y;
-
-      if (uDiskOn == 1 && yPrev * y < 0.0) {
-        float t = yPrev / (yPrev - y);
-        float uCross = mix(uPrev, u, t);
-        float rCross = 1.0 / max(uCross, 1e-9);
-        if (rCross > uDiskInner && rCross < uDiskOuter) {
-          float phiCross = phi - h + t * h;
-          vec3 pCross = (cos(phiCross) * e1 + sin(phiCross) * e2) * rCross;
-          colour += diskRadiance(rCross, atan(pCross.z, pCross.x), bz, camLapse);
-          transmittance = 0.0;
-          break;                       // optically thick: nothing shows through
-        }
-      }
-      yPrev = y;
-      uPrev = u;
-      pPrev = p;
-    }
-
-    if (exhausted) {
-      // Step budget ran out. Inside r = 2 rs the ray is on its way in, so it is
-      // swallowed; further out, keep going along the direction it has.
-      if (u > 0.5) {
-        captured = true;
-      } else {
-        escapeDir = normalize((cos(phi) * e1 + sin(phi) * e2) / u - pPrev + dir * 1e-9);
-      }
-    }
+    if (!done) colour = sky(dir);
+    fragColor = vec4(colour, 1.0);
+    return;
   }
 
-  if (!captured && transmittance > 0.0) {
-    colour += sky(escapeDir) * transmittance;
+  float r = r0;
+  float th = th0;
+  float ph = ph0;
+  float sR = nR >= 0.0 ? 1.0 : -1.0;
+  float sT = nT >= 0.0 ? 1.0 : -1.0;
+  int stepsTaken = 0;
+
+  for (int i = 0; i < 2048; i++) {
+    if (float(i) >= uMaxSteps) break;
+    stepsTaken = i;
+
+    float Rv = max(radialPotential(r, E, L, Q, a), 0.0);
+    float Tv = max(polarPotential(th, E, L, Q, a), 0.0);
+    float vR = sR * sqrt(Rv);
+    float vT = sT * sqrt(Tv);
+    float h = max(1e-7, min(0.06, min(0.012 * r / max(abs(vR), 1e-9), 0.012 / max(abs(vT), 1e-9))));
+
+    // RK4 on (r, theta, phi); the speeds come from the first integrals so the
+    // ray stays on its own constraint surface.
+    float k1r = sR * sqrt(max(radialPotential(r, E, L, Q, a), 0.0));
+    float k1t = sT * sqrt(max(polarPotential(th, E, L, Q, a), 0.0));
+    float k1p = dPhiDtau(r, th, E, L, a);
+    float r2 = r + 0.5 * h * k1r, t2 = th + 0.5 * h * k1t;
+    float k2r = sR * sqrt(max(radialPotential(r2, E, L, Q, a), 0.0));
+    float k2t = sT * sqrt(max(polarPotential(t2, E, L, Q, a), 0.0));
+    float k2p = dPhiDtau(r2, t2, E, L, a);
+    float r3 = r + 0.5 * h * k2r, t3 = th + 0.5 * h * k2t;
+    float k3r = sR * sqrt(max(radialPotential(r3, E, L, Q, a), 0.0));
+    float k3t = sT * sqrt(max(polarPotential(t3, E, L, Q, a), 0.0));
+    float k3p = dPhiDtau(r3, t3, E, L, a);
+    float r4 = r + h * k3r, t4 = th + h * k3t;
+    float k4r = sR * sqrt(max(radialPotential(r4, E, L, Q, a), 0.0));
+    float k4t = sT * sqrt(max(polarPotential(t4, E, L, Q, a), 0.0));
+    float k4p = dPhiDtau(r4, t4, E, L, a);
+
+    float rn = r + (h / 6.0) * (k1r + 2.0 * k2r + 2.0 * k3r + k4r);
+    float tn = th + (h / 6.0) * (k1t + 2.0 * k2t + 2.0 * k3t + k4t);
+    float pn = ph + (h / 6.0) * (k1p + 2.0 * k2p + 2.0 * k3p + k4p);
+
+    // Turning points: bisect onto the potential zero and reflect the direction.
+    if (radialPotential(rn, E, L, Q, a) < 0.0 && radialPotential(r, E, L, Q, a) > 0.0) {
+      float lo = r, hi = rn;
+      for (int k = 0; k < 24; k++) {
+        float mid = 0.5 * (lo + hi);
+        if (radialPotential(mid, E, L, Q, a) > 0.0) lo = mid; else hi = mid;
+      }
+      rn = 0.5 * (lo + hi);
+      sR = -sR;
+      rn += sR * 1e-5 * max(1.0, abs(rn));
+    }
+    if (polarPotential(tn, E, L, Q, a) < 0.0 && polarPotential(th, E, L, Q, a) > 0.0) {
+      float lo = th, hi = tn;
+      for (int k = 0; k < 24; k++) {
+        float mid = 0.5 * (lo + hi);
+        if (polarPotential(mid, E, L, Q, a) > 0.0) lo = mid; else hi = mid;
+      }
+      tn = 0.5 * (lo + hi);
+      sT = -sT;
+      tn += sT * 1e-5;
+    }
+
+    if (tn < 0.0) { tn = -tn; sT = -sT; }
+    if (tn > PI) { tn = 2.0 * PI - tn; sT = -sT; }
+
+    // Equatorial crossing = accretion disk.
+    if (uDiskOn == 1 && (th - HALF_PI) * (tn - HALF_PI) < 0.0) {
+      float u = (HALF_PI - th) / (tn - th);
+      float rc = r + (rn - r) * u;
+      float pc = ph + (pn - ph) * u;
+      if (rc > uDiskInner && rc < uDiskOuter) {
+        colour += diskRadiance(rc, pc, bImpact, alphaCam, omegaCam, a);
+        done = true;
+        break;
+      }
+    }
+
+    r = rn; th = tn; ph = pn;
+
+    // In Mino time r approaches r+ asymptotically, so a ray that has fallen
+    // within 2% of the horizon has been swallowed.
+    if (r <= rPlus * 1.02 || (r * r - 2.0 * r + a * a) <= 0.0) { captured = true; break; }
+    if (r > escapeR && sR > 0.0) { break; }
+  }
+
+  if (uDebug == 1) {
+    fragColor = vec4(float(stepsTaken) / 200.0, captured ? 1.0 : 0.0, done ? 1.0 : 0.0, 1.0);
+    return;
+  }
+
+  if (!captured && !done) {
+    float vR = sR * sqrt(max(radialPotential(r, E, L, Q, a), 0.0));
+    float vT = sT * sqrt(max(polarPotential(th, E, L, Q, a), 0.0));
+    float dp = dPhiDtau(r, th, E, L, a);
+    float sT2 = sin(th), cT2 = cos(th);
+    float sP2 = sin(ph), cP2 = cos(ph);
+    vec3 esc = vec3(
+      sT2 * cP2 * vR + r * cT2 * cP2 * vT - r * sT2 * sP2 * dp,
+      cT2 * vR - r * sT2 * vT,
+      sT2 * sP2 * vR + r * cT2 * sP2 * vT + r * sT2 * cP2 * dp
+    );
+    colour += sky(normalize(esc + vec3(1e-9)));
   }
 
   fragColor = vec4(colour, 1.0);

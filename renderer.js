@@ -185,8 +185,10 @@ export class Renderer {
     const jx = halton(this.sampleIndex + 1, 2) - 0.5;
     const jy = halton(this.sampleIndex + 1, 3) - 0.5;
     gl.uniform2f(u('uJitter'), jx, jy);
-    gl.uniform1f(u('uDiskInner'), state.diskInner);
-    gl.uniform1f(u('uDiskOuter'), state.diskOuter);
+    // The interface works in Schwarzschild radii; the shader works in M.
+    gl.uniform1f(u('uDiskInner'), state.diskInner * 2.0);
+    gl.uniform1f(u('uDiskOuter'), state.diskOuter * 2.0);
+    gl.uniform1f(u('uSpin'), state.spin || 0);
     gl.uniform1f(u('uDiskTemp'), state.diskTemp);
     gl.uniform1f(u('uDiskBrightness'), state.diskBrightness);
     gl.uniform1f(u('uTurbulence'), state.turbulence);
@@ -197,6 +199,7 @@ export class Renderer {
     gl.uniform1f(u('uStarBrightness'), state.starBrightness);
     gl.uniform1f(u('uNebula'), state.nebula);
     gl.uniform1f(u('uMaxSteps'), state.maxSteps);
+    gl.uniform1i(u('uDebug'), state.debug || 0);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.lutTex);
     gl.uniform1i(u('uBB'), 0);
@@ -273,7 +276,7 @@ export class Renderer {
 
   setCameraUniforms(prog, state) {
     const gl = this.gl;
-    const p = state.camPos;
+    const p = [state.camPos[0] * 2, state.camPos[1] * 2, state.camPos[2] * 2];
     const fwd = normalize([-p[0], -p[1], -p[2]]);
     let upRef = [0, 1, 0];
     if (Math.abs(dot(fwd, upRef)) > 0.999) upRef = [0, 0, 1];
@@ -288,7 +291,7 @@ export class Renderer {
 
   stateKey(state) {
     return [
-      state.camPos.join(','), state.fov, state.diskInner, state.diskOuter,
+      state.camPos.join(','), state.fov, state.diskInner, state.diskOuter, state.spin || 0,
       state.diskTemp, state.diskBrightness, state.turbulence,
       state.beaming, state.lensing, state.diskOn, state.starBrightness,
       state.nebula, state.maxSteps, this.renderW, this.renderH,

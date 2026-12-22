@@ -15,6 +15,10 @@ import {
   orbitalPeriod, orbitClockRate, schwarzschildRadiusMetres, shadowAngularRadius,
   staticClockRate, geometricTimeSeconds, toDegrees,
 } from './physics.js';
+import {
+  ergosphereRadius, horizonAngularVelocity, horizonRadius, iscoRadius,
+  orbitalOmegaKerr, orbitalSpeed, photonOrbitRadii, shadowEdges,
+} from './kerr.js';
 
 /* ------------------------------------------------------------------- state */
 
@@ -40,6 +44,8 @@ const defaults = {
   animate: true,
   autoOrbit: false,
   massLog: 6.0,          // log10(M / Msun), default 10^6
+  spin: 0.0,             // a = J/M^2, 0 = Schwarzschild
+  debug: 0,
 };
 
 const state = { ...defaults, time: 0, moving: false, clockMode: 'hover', clockTau: 0 };
@@ -52,6 +58,11 @@ const state = { ...defaults, time: 0, moving: false, clockMode: 'hover', clockTa
     if (!(key in defaults)) continue;
     state[key] = typeof defaults[key] === 'boolean' ? raw === '1' : parseFloat(raw);
   }
+}
+
+// The disk sits on the ISCO unless a link pinned its own inner edge.
+if (!(new URLSearchParams(location.search)).has('diskInner')) {
+  state.diskInner = iscoRadius(state.spin) / 2;
 }
 
 const canvas = document.getElementById('view');
@@ -174,8 +185,69 @@ choice(gHole, {
 });
 slider(gHole, { key: 'massLog', label: 'log10 mass (M☉)', min: 0, max: 10, step: 0.01, format: (v) => v.toFixed(2) });
 
+const gSpin = section('Spin');
+const spinSlider = slider(gSpin, {
+  key: 'spin',
+  label: 'Spin  a / M',
+  min: -0.998,
+  max: 0.998,
+  step: 0.002,
+  format: (v) => (Math.abs(v) < 0.002 ? '0.000  (Schwarzschild)' : `${v.toFixed(3)}  ${v > 0 ? 'prograde' : 'retrograde'}`),
+  note: 'Angular momentum per unit mass, in units of M. At 0 the hole is Schwarzschild; near 1 the horizon shrinks, the ergosphere reaches 2M at the equator and the disk can orbit much closer. Negative values spin against the disk.',
+});
+
+const presetRow = document.createElement('div');
+presetRow.className = 'actions';
+presetRow.innerHTML = `
+  <button class="ghost" data-preset="sgrA">Sgr A*</button>
+  <button class="ghost" data-preset="m87">M87*</button>
+  <button class="ghost" data-preset="gargantua">Gargantua</button>
+  <button class="ghost" data-preset="cyg">Cygnus X-1</button>`;
+gSpin.appendChild(presetRow);
+
+const PRESETS = {
+  sgrA: { massLog: 6.634, spin: 0.9, inclination: 30, distance: 26, diskTemp: 6500, diskOuter: 14, fov: 34 },
+  m87: { massLog: 9.813, spin: 0.9, inclination: 17, distance: 30, diskTemp: 5200, diskOuter: 16, fov: 30 },
+  gargantua: { massLog: 8.0, spin: 0.999, inclination: 4, distance: 24, diskTemp: 8200, diskOuter: 18, fov: 42 },
+  cyg: { massLog: 1.301, spin: 0.95, inclination: 62, distance: 22, diskTemp: 12000, diskOuter: 10, fov: 40 },
+};
+
+presetRow.addEventListener('click', (event) => {
+  const name = event.target.getAttribute('data-preset');
+  if (!name || !PRESETS[name]) return;
+  Object.assign(state, PRESETS[name]);
+  syncIsco();
+  syncAllControls();
+  updateReadout();
+});
+
+/** Pull the disk's inner edge onto the ISCO for the current spin. */
+function syncIsco() {
+  state.diskInner = iscoRadius(state.spin) / 2;   // M -> rs
+}
+
+function syncAllControls() {
+  document.querySelectorAll('#panel input[type=range]').forEach((input) => {
+    const key = input.id.replace('ctl-', '');
+    if (key in defaults && typeof state[key] === 'number') {
+      input.value = state[key];
+      input.dispatchEvent(new Event('input'));
+    }
+  });
+  document.querySelectorAll('#panel select').forEach((sel) => {
+    const key = sel.id.replace('ctl-', '');
+    if (key in defaults) { sel.value = String(state[key]); sel.dispatchEvent(new Event('change')); }
+  });
+}
+
+spinSlider.input.addEventListener('input', () => {
+  syncIsco();
+  const inner = document.getElementById('ctl-diskInner');
+  if (inner) { inner.value = state.diskInner; inner.dispatchEvent(new Event('input')); }
+});
+
 const gDisk = section('Accretion disk');
-slider(gDisk, { key: 'diskInner', label: 'Inner edge', min: 1.6, max: 12, step: 0.05, format: (v) => `${v.toFixed(2)} rs`, note: 'The ISCO sits at 3 rs (6M). Inside it no circular orbit exists.' });
+slider(gDisk, { key: 'diskInner', label: 'Inner edge', min: 0.6, max: 12, step: 0.01, format: (v) => `${v.toFixed(2)} rs`, note: 'Follows the ISCO as you change the spin: 3 rs for a still hole, 0.62 rs for a maximally spinning one.' });
 slider(gDisk, { key: 'diskOuter', label: 'Outer edge', min: 4, max: 40, step: 0.1, format: (v) => `${v.toFixed(1)} rs` });
 slider(gDisk, { key: 'diskTemp', label: 'Peak temperature', min: 2000, max: 30000, step: 100, format: (v) => `${(v / 1000).toFixed(1)} kK` });
 slider(gDisk, { key: 'diskBrightness', label: 'Brightness', min: 0, max: 4, step: 0.02, format: (v) => v.toFixed(2) });
@@ -193,7 +265,7 @@ slider(gRender, { key: 'bloom', label: 'Glare', min: 0, max: 2, step: 0.01, form
 slider(gRender, { key: 'starBrightness', label: 'Stars', min: 0, max: 3, step: 0.02, format: (v) => v.toFixed(2) });
 slider(gRender, { key: 'nebula', label: 'Nebula', min: 0, max: 3, step: 0.02, format: (v) => v.toFixed(2) });
 slider(gRender, { key: 'resolutionScale', label: 'Resolution', min: 0.3, max: 1, step: 0.05, format: (v) => `${Math.round(v * 100)}%` });
-slider(gRender, { key: 'maxSteps', label: 'Integration steps', min: 80, max: 900, step: 10, format: (v) => v.toFixed(0), note: 'Upper bound per ray. Higher resolves the photon ring more finely.' });
+slider(gRender, { key: 'maxSteps', label: 'Integration steps', min: 200, max: 3000, step: 50, format: (v) => v.toFixed(0), note: 'Upper bound per ray. A spinning hole winds light around it, so it needs more steps than the non-spinning case.' });
 
 const actions = document.createElement('div');
 actions.className = 'actions';
@@ -276,22 +348,49 @@ function massKg() {
   return Math.pow(10, state.massLog) * M_SUN;
 }
 
+const shadowCache = new Map();
+
+/** Shadow width in M, cached per spin (the scan is the expensive part). */
+function shadowWidth(a) {
+  const key = Math.round(a * 50) / 50;
+  if (!shadowCache.has(key)) {
+    shadowCache.set(key, shadowEdges({ a: key, r0: 400, samples: 220, bMax: 9 }).width);
+  }
+  return shadowCache.get(key);
+}
+
 function updateReadout() {
   const m = massKg();
   const rs = schwarzschildRadiusMetres(m);
-  const timeUnit = geometricTimeSeconds(m);           // seconds per geometric M
+  const a = state.spin;
   const rCam = state.distance;
-  const shadowDeg = toDegrees(2 * shadowAngularRadius(rCam));
-  const iscoPeriod = orbitalPeriod(R_ISCO) * timeUnit;
+  const distM = rCam * 2;
+  const rPlus = horizonRadius(a);
+  const rIsco = iscoRadius(a);
+  const ph = photonOrbitRadii(a);
+  const omegaH = horizonAngularVelocity(a);
+  const width = shadowWidth(a);
+  const angular = 2 * Math.atan((width / 2) / distM);
+  const Mmetres = 1476.6 * Math.pow(10, state.massLog);
+  const microAs = ((width * Mmetres) / (8.15 * 3.0857e16)) * 206264806.247 * 1e6;
+  const iscoPeriod = (2 * Math.PI) / orbitalOmegaKerr(rIsco, a) * geometricTimeSeconds(m);
+  const vIsco = orbitalSpeed(rIsco, a);
+
   const rows = [
-    ['horizon  rs', formatLength(rs)],
-    ['camera', `${rCam.toFixed(2)} rs = ${formatLength(rCam * rs)}`],
-    ['shadow diameter', `${shadowDeg.toFixed(2)}°`],
-    ['clock at camera', `${staticClockRate(rCam).toFixed(5)} x distant`],
-    ['photon sphere', `1.5 rs = ${formatLength(1.5 * rs)}`],
-    ['ISCO orbit', formatDuration(iscoPeriod)],
-    ['disk peak T', `${(state.diskTemp / 1000).toFixed(1)} kK`],
+    ['mass', `${Math.pow(10, state.massLog).toExponential(2)} M☉`],
+    ['spin  a/M', a.toFixed(3)],
+    ['horizon  r+', `${(rPlus / 2).toFixed(3)} rs  (${rPlus.toFixed(2)} M)`],
+    ['ergosphere (equator)', '1.00 rs  (2 M)'],
+    ['ISCO', `${(rIsco / 2).toFixed(3)} rs  (${rIsco.toFixed(2)} M)`],
+    ['photon orbits', `${(ph.prograde / 2).toFixed(2)} / ${(ph.retrograde / 2).toFixed(2)} rs`],
+    ['horizon spin  Ω_H', `${omegaH.toFixed(4)} c³/GM`],
+    ['speed at ISCO', `${vIsco.toFixed(3)} c`],
+    ['ISCO orbit takes', formatDuration(iscoPeriod)],
+    ['shadow width', `${(width / 2).toFixed(2)} rs · ${toDegrees(angular).toFixed(2)}° from here`],
+    ['shadow if 8.15 kpc away', `${microAs < 1e6 ? microAs.toFixed(1) + ' µas' : (microAs / 1e6).toFixed(1) + ' arcsec'}`],
     ['disk inner edge', `${state.diskInner.toFixed(2)} rs = ${formatLength(state.diskInner * rs)}`],
+    ['disk peak T', `${(state.diskTemp / 1000).toFixed(1)} kK`],
+    ['clock at camera', `${staticClockRate(rCam).toFixed(5)} x distant`],
   ];
   readout.innerHTML = `<h2>Physical state</h2>` + rows.map(
     ([k, v]) => `<div class="row"><span>${k}</span><span>${v}</span></div>`
