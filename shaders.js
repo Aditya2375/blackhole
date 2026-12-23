@@ -57,7 +57,6 @@ uniform float uNebula;
 uniform float uMaxSteps;
 uniform int   uDebug;
 
-uniform samplerCube uSky;
 uniform sampler2D uBB;
 uniform float uBBMin;
 uniform float uBBMax;
@@ -118,9 +117,53 @@ vec3 blackbody(float temperature) {
 
 /* ------------------------------------------------------------------ star sky */
 
+/* ------------------------------------------------------------------ star sky */
+
+// A proper avalanche hash. The earlier attempt used a float hash on integer
+// lattice coordinates, which correlated neighbouring cells and produced the
+// lattice blocks; integer mixing has no such structure.
+uint hashU(uint x) {
+  x ^= x >> 16; x *= 0x7feb352dU;
+  x ^= x >> 15; x *= 0x846ca68bU;
+  x ^= x >> 16;
+  return x;
+}
+float rnd(uint h) { return float(h & 0x00FFFFFFu) * (1.0 / 16777216.0); }
+
+// One star candidate per cell of a spherical grid. The star's angular size is
+// tied to the pixel size, so it stays a point at any resolution and lenses
+// exactly like the sky behind it.
+vec3 starLayer(vec3 dir, float cells, float density, float gain, uint seed) {
+  ivec3 c = ivec3(floor(dir * cells));
+  uint h = hashU(uint(c.x + 2048) ^ hashU(uint(c.y + 2048) ^ hashU(uint(c.z + 2048) + seed)));
+  if (rnd(h) > density) return vec3(0.0);
+  uint h2 = hashU(h ^ 0x9e3779b9U);
+  uint h3 = hashU(h2 ^ 0x85ebca6bU);
+  vec3 off = vec3(rnd(h), rnd(h2), rnd(h3));
+  vec3 starDir = normalize(vec3(c) + 0.5 + (off - 0.5) * 0.9);
+  float ang = acos(clamp(dot(dir, starDir), -1.0, 1.0));
+  // About one pixel across, so a star is a point rather than a blob and the
+  // field does not turn into a wall of overlapping discs.
+  float sigma = max(0.0007, 0.65 * uTanHalfFov * 2.0 / uResolution.y);
+  float mag = pow(rnd(h2), 3.5);
+  float temp = mix(3000.0, 14000.0, pow(rnd(h3), 1.6));
+  float bright = exp(-0.5 * ang * ang / (sigma * sigma)) * gain * (0.05 + mag);
+  return blackbody(temp) * bright;
+}
+
 vec3 sky(vec3 dir) {
-  vec3 c = texture(uSky, dir).rgb;
-  return c * c * uStarBrightness;
+  vec3 c = vec3(0.0);
+  c += starLayer(dir, 30.0, 0.04, 9.0, 1u);
+  c += starLayer(dir, 80.0, 0.015, 3.0, 7919u);
+  // A faint galactic band with dust lanes, tilted across the sky.
+  vec3 pole = normalize(vec3(0.31, 0.78, -0.54));
+  float lat = dot(dir, pole);
+  float band = exp(-pow(lat * 2.6, 2.0));
+  float n = fbm(dir * 4.0, 4);
+  float dust = smoothstep(0.45, 0.75, fbm(dir * 7.0 + 3.0, 3));
+  vec3 tint = mix(vec3(0.55, 0.66, 0.95), vec3(1.0, 0.82, 0.6), clamp(0.5 + lat, 0.0, 1.0));
+  c += tint * band * (0.002 + 0.012 * n) * (1.0 - 0.7 * dust) * uNebula;
+  return c * uStarBrightness;
 }
 
 /* ---------------------------------------------------------------------- disk */
@@ -141,10 +184,16 @@ float diskTemperature(float r, float rIn, float tPeak) {
 float diskTexture(float r, float phi, float a) {
   float omega = 1.0 / (pow(r, 1.5) + a);
   float swirl = phi - omega * uTime * 9.0;
-  vec3 q = vec3(cos(swirl) * 2.0, sin(swirl) * 2.0, log(max(r, 1e-3)) * 6.0);
+  float lr = log(max(r, 1e-3));
+  // Two scales of turbulence plus a broad spiral arm. The azimuthal
+  // frequency is high enough that the Keplerian shear stretches the
+  // pattern into arcs instead of a smooth radial gradient.
+  vec3 q = vec3(cos(swirl) * 6.0, sin(swirl) * 6.0, lr * 11.0);
   float n = fbm(q, 4);
-  float n2 = fbm(q * 3.1 + 5.0, 3);
-  return mix(1.0, (0.55 + 0.9 * n) * (0.75 + 0.5 * n2), uTurbulence);
+  float n2 = fbm(q * 2.7 + 17.0, 3);
+  float arms = 0.5 + 0.5 * sin(3.0 * swirl + lr * 9.0);
+  float d = (0.35 + 1.25 * n) * (0.65 + 0.7 * n2) * (0.7 + 0.6 * arms);
+  return mix(1.0, d, uTurbulence);
 }
 
 // Observed-to-emitted frequency ratio for a circular geodesic emitter at the
@@ -241,7 +290,12 @@ void main() {
   float gtt0 = -(1.0 - 2.0 * r0 / max(Sigma0, 1e-9));
   float gtp0 = -2.0 * a * r0 * sinT0 * sinT0 / max(Sigma0, 1e-9);
   float sqgpp0 = sqrt(max(gpp0, 1e-9));
-  float pT = (1.0 + omegaCam * nP / sqgpp0) / alphaCam;
+  // A photon of unit local energy in the ZAMO frame has p^t = 1/alpha:
+  // e_(t) = (d_t + omega d_phi)/alpha contributes no phi part, so the
+  // old extra omega*n_phi term was a spurious shift in E and L that grew
+  // noticeable close to the hole. Local momentum: p^phi = omega/alpha +
+  // n_phi/sqrt(g_phiphi), p^theta = n_theta/sqrt(Sigma).
+  float pT = 1.0 / alphaCam;
   float pP = omegaCam / alphaCam + nP / sqgpp0;
   float E = -(gtt0 * pT + gtp0 * pP);
   float L = gtp0 * pT + gpp0 * pP;
@@ -282,7 +336,7 @@ void main() {
   float sT = nT >= 0.0 ? 1.0 : -1.0;
   int stepsTaken = 0;
 
-  for (int i = 0; i < 2048; i++) {
+  for (int i = 0; i < 4096; i++) {
     if (float(i) >= uMaxSteps) break;
     stepsTaken = i;
 
@@ -290,7 +344,13 @@ void main() {
     float Tv = max(polarPotential(th, E, L, Q, a), 0.0);
     float vR = sR * sqrt(Rv);
     float vT = sT * sqrt(Tv);
-    float h = max(1e-7, min(0.06, min(0.012 * r / max(abs(vR), 1e-9), 0.012 / max(abs(vT), 1e-9))));
+    float vP = abs(dPhiDtau(r, th, E, L, a));
+    // Step control in all three coordinates. The phi limit matters: near the
+    // photon sphere the radial speed goes to zero while the ray still sweeps
+    // a long way round, and a purely radial step control under-resolves the
+    // ring.
+    float h = max(1e-7, min(0.04, min(0.012 * r / max(abs(vR), 1e-9),
+                                     min(0.012 / max(abs(vT), 1e-9), 0.05 / max(vP, 1e-9)))));
 
     // RK4 on (r, theta, phi); the speeds come from the first integrals so the
     // ray stays on its own constraint surface.
@@ -446,10 +506,19 @@ uniform float uExposure;
 uniform float uSeed;
 uniform vec2 uResolution;
 
-// ACES filmic curve (Narkowicz fit), then sRGB transfer.
-vec3 aces(vec3 x) {
-  const float a = 2.51, b = 0.03, c = 2.43, d = 0.59, e = 0.14;
-  return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+// Log-domain filmic curve. The frame spans about ten stops between the
+// receding outer disk and the beamed inner edge, so a display-referred log
+// map keeps both ends readable: the approaching side rolls off instead of
+// clipping to a white smear, and the receding side stays visible.
+vec3 tonemap(vec3 c) {
+  float L = max(dot(c, vec3(0.2126, 0.7152, 0.0722)), 1e-6);
+  float t = clamp((log2(L) + 7.0) / 13.0, 0.0, 1.0);
+  t = t * t * (3.0 - 2.0 * t);
+  vec3 outCol = c * (t / L);
+  // Film-like highlight desaturation: bright cores go white rather than
+  // letting one channel clip first.
+  outCol = mix(outCol, vec3(t), smoothstep(0.72, 1.0, t) * 0.35);
+  return clamp(outCol, 0.0, 1.0);
 }
 
 vec3 toSRGB(vec3 c) {
@@ -468,7 +537,7 @@ void main() {
   vec3 bloom = texture(uBloom, uv).rgb;
   c += bloom * uBloomStrength;
   c *= uExposure;
-  c = aces(c);
+  c = tonemap(c);
   c = toSRGB(c);
   // 8-bit output dithering: removes banding in the dark sky gradient
   float n = hash12(gl_FragCoord.xy + uSeed) - 0.5;

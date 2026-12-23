@@ -195,7 +195,9 @@ export function photonInitialState({ r0, theta0, nR, nTheta, nPhi, a }) {
   const gtp = (-2 * a * r0 * sinT * sinT) / sigma;
 
   const sqrtGpp = Math.sqrt(Math.max(gpp, 1e-12));
-  const pT = (1 + (omega * nPhi) / sqrtGpp) / alpha;
+  // p^t = 1/alpha for unit local energy: the ZAMO basis vector e_(t) has no
+  // phi component. p^phi = omega/alpha + n_phi/sqrt(g_phiphi).
+  const pT = 1 / alpha;
   const pPhi = omega / alpha + nPhi / sqrtGpp;
 
   const E = -(gtt * pT + gtp * pPhi);
@@ -392,4 +394,96 @@ export function shadowAngularDiameterMicroArcsec({ massSolar, distanceParsec, a 
   const D = distanceParsec * 3.0857e16;     // parsec in metres
   const radians = (b * M) / D;
   return (radians * 206264806.247) * 1e6;
+}
+
+/* ------------------------------------------------------------------ *
+ * Clocks and energetics
+ * ------------------------------------------------------------------ */
+
+/** dtau/dt for a ZAMO hovering at (r, theta): the lapse alpha. */
+export function hoverClockRate(r, theta, a) {
+  return zamoLapse(r, theta, a);
+}
+
+/** dtau/dt for a circular equatorial geodesic at r. */
+export function orbitClockRateKerr(r, a) {
+  const omega = orbitalOmegaKerr(r, a);
+  const gtt = -(1 - 2 / r);
+  const gtp = -2 * a / r;
+  const gpp = r * r + a * a + (2 * a * a) / r;
+  const norm = -(gtt + 2 * omega * gtp + omega * omega * gpp);
+  return norm > 0 ? Math.sqrt(norm) : 0;
+}
+
+/**
+ * Radiative efficiency of a thin disk that stops at the ISCO: 1 - E_isco,
+ * the fraction of rest mass the gas can give up before it plunges.
+ * 5.72% for a still hole and about 32% at a = 0.998, approaching 42% as a -> 1.
+ */
+export function iscoEfficiency(a) {
+  const r = iscoRadius(a);
+  return 1 - circularOrbitEL(r, a).E;
+}
+
+/* ------------------------------------------------------------------ *
+ * Analytic shadow outline (Bardeen 1973)
+ *
+ * Spherical photon orbits satisfy R = 0 and dR/dr = 0 at once. Solving the
+ * two for xi = L/E and eta = Q/E^2 gives the closed-form curve the shadow
+ * must have on the observer's sky:
+ *
+ *   xi(r)  = [r^2 + a^2 - 2 r Delta/(r-1)] / a
+ *   eta(r) = 2r(r^2+a^2-a xi)/(r-1) - (xi-a)^2
+ *
+ * and the image coordinates for an observer at inclination theta are
+ *
+ *   alpha = -xi / sin theta,
+ *   beta  = +-sqrt(eta + a^2 cos^2 theta - xi^2 cot^2 theta).
+ *
+ * Sweeping r between the prograde and retrograde photon-orbit radii traces
+ * the D-shaped shadow. This is the independent closed form the ray tracer is
+ * checked against.
+ */
+export function sphericalPhotonOrbit(a, r) {
+  const delta = r * r - 2 * r + a * a;
+  const xi = (r * r + a * a - (2 * r * delta) / (r - 1)) / a;
+  const eta = (2 * r * (r * r + a * a - a * xi)) / (r - 1) - (xi - a) * (xi - a);
+  return { xi, eta };
+}
+
+/** Points [alpha, beta] of the shadow outline in units of M, both branches. */
+export function shadowOutline({ a = 0, thetaObs = Math.PI / 2, samples = 240 } = {}) {
+  const points = [];
+  const sinT = Math.sin(thetaObs);
+  const cosT = Math.cos(thetaObs);
+  if (Math.abs(a) < 1e-5) {
+    // A still hole's shadow is a circle of radius 3 sqrt(3) M at any
+    // inclination; the xi(r) form is 0/0 in that limit.
+    for (let i = 0; i <= samples; i++) {
+      const psi = (2 * Math.PI * i) / samples;
+      points.push([3 * Math.sqrt(3) * Math.cos(psi), 3 * Math.sqrt(3) * Math.sin(psi)]);
+    }
+    return points;
+  }
+  const ph = photonOrbitRadii(a);
+  const branch = (sign) => {
+    for (let i = 0; i <= samples; i++) {
+      const r = ph.prograde + ((ph.retrograde - ph.prograde) * i) / samples;
+      const { xi, eta } = sphericalPhotonOrbit(a, r);
+      const alpha = -xi / sinT;
+      const beta2 = eta + a * a * cosT * cosT - xi * xi * (cosT * cosT) / (sinT * sinT);
+      points.push([alpha, sign * Math.sqrt(Math.max(0, beta2))]);
+    }
+  };
+  branch(1);
+  branch(-1);
+  return points;
+}
+
+/** Width of the analytic shadow along the alpha axis, in M. */
+export function shadowOutlineWidth({ a = 0, thetaObs = Math.PI / 2, samples = 240 } = {}) {
+  const pts = shadowOutline({ a, thetaObs, samples });
+  let lo = Infinity, hi = -Infinity;
+  for (const [al] of pts) { lo = Math.min(lo, al); hi = Math.max(hi, al); }
+  return hi - lo;
 }

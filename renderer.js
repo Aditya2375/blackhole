@@ -97,26 +97,16 @@ export class Renderer {
     this.accumCount = 0;
     this.lastKey = '';
     this.sampleIndex = 0;
+    this._locs = new Map();
   }
 
-  /** Upload the baked sky (six square faces) as a cube map with mipmaps. */
-  setSky(cubemap) {
-    const gl = this.gl;
-    if (this.skyTex) gl.deleteTexture(this.skyTex);
-    const tex = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_CUBE_MAP, tex);
-    for (let face = 0; face < 6; face++) {
-      gl.texImage2D(
-        gl.TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, gl.RGBA8,
-        cubemap.size, cubemap.size, 0, gl.RGBA, gl.UNSIGNED_BYTE, cubemap.faces[face]
-      );
-    }
-    gl.generateMipmap(gl.TEXTURE_CUBE_MAP);
-    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    this.skyTex = tex;
+  /** Cached uniform location: the lookup is not free on every driver. */
+  loc(prog, name) {
+    let m = this._locs.get(prog);
+    if (!m) { m = new Map(); this._locs.set(prog, m); }
+    let l = m.get(name);
+    if (l === undefined) { l = this.gl.getUniformLocation(prog, name); m.set(name, l); }
+    return l;
   }
 
   setBlackbodyLUT(lut) {
@@ -180,7 +170,7 @@ export class Renderer {
     gl.viewport(0, 0, this.renderW, this.renderH);
     gl.useProgram(this.progTrace);
     this.setCameraUniforms(this.progTrace, state);
-    const u = (n) => gl.getUniformLocation(this.progTrace, n);
+    const u = (n) => this.loc(this.progTrace, n);
     gl.uniform2f(u('uResolution'), this.renderW, this.renderH);
     const jx = halton(this.sampleIndex + 1, 2) - 0.5;
     const jy = halton(this.sampleIndex + 1, 3) - 0.5;
@@ -203,9 +193,6 @@ export class Renderer {
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.lutTex);
     gl.uniform1i(u('uBB'), 0);
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_CUBE_MAP, this.skyTex);
-    gl.uniform1i(u('uSky'), 1);
     gl.uniform1f(u('uBBMin'), this.lutMeta.min);
     gl.uniform1f(u('uBBMax'), this.lutMeta.max);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -216,9 +203,9 @@ export class Renderer {
     gl.useProgram(this.progBright);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.accum.tex);
-    gl.uniform1i(gl.getUniformLocation(this.progBright, 'uSrc'), 0);
-    gl.uniform2f(gl.getUniformLocation(this.progBright, 'uTexel'), 1 / this.renderW, 1 / this.renderH);
-    gl.uniform1f(gl.getUniformLocation(this.progBright, 'uThreshold'), 1.6);
+    gl.uniform1i(this.loc(this.progBright, 'uSrc'), 0);
+    gl.uniform2f(this.loc(this.progBright, 'uTexel'), 1 / this.renderW, 1 / this.renderH);
+    gl.uniform1f(this.loc(this.progBright, 'uThreshold'), 1.6);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
     /* ---- pass 3: blur (two directions) ---- */
@@ -228,9 +215,9 @@ export class Renderer {
       gl.viewport(0, 0, dst.w, dst.h);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, src.tex);
-      gl.uniform1i(gl.getUniformLocation(this.progBlur, 'uSrc'), 0);
-      gl.uniform2f(gl.getUniformLocation(this.progBlur, 'uTexel'), 1 / dst.w, 1 / dst.h);
-      gl.uniform2f(gl.getUniformLocation(this.progBlur, 'uDirection'), dir[0], dir[1]);
+      gl.uniform1i(this.loc(this.progBlur, 'uSrc'), 0);
+      gl.uniform2f(this.loc(this.progBlur, 'uTexel'), 1 / dst.w, 1 / dst.h);
+      gl.uniform2f(this.loc(this.progBlur, 'uDirection'), dir[0], dir[1]);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     };
     blur(this.bloomA, this.bloomB, [1, 0]);
@@ -248,9 +235,9 @@ export class Renderer {
     gl.useProgram(this.progBright);          // pass-through with threshold 0
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.hdr.tex);
-    gl.uniform1i(gl.getUniformLocation(this.progBright, 'uSrc'), 0);
-    gl.uniform2f(gl.getUniformLocation(this.progBright, 'uTexel'), 1 / this.renderW, 1 / this.renderH);
-    gl.uniform1f(gl.getUniformLocation(this.progBright, 'uThreshold'), 0.0);
+    gl.uniform1i(this.loc(this.progBright, 'uSrc'), 0);
+    gl.uniform2f(this.loc(this.progBright, 'uTexel'), 1 / this.renderW, 1 / this.renderH);
+    gl.uniform1f(this.loc(this.progBright, 'uThreshold'), 0.0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.disable(gl.BLEND);
     this.accumCount++;
@@ -262,14 +249,14 @@ export class Renderer {
     gl.useProgram(this.progComposite);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.accum.tex);
-    gl.uniform1i(gl.getUniformLocation(this.progComposite, 'uHdr'), 0);
+    gl.uniform1i(this.loc(this.progComposite, 'uHdr'), 0);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, this.bloomA.tex);
-    gl.uniform1i(gl.getUniformLocation(this.progComposite, 'uBloom'), 1);
-    gl.uniform1f(gl.getUniformLocation(this.progComposite, 'uBloomStrength'), state.bloom);
-    gl.uniform1f(gl.getUniformLocation(this.progComposite, 'uExposure'), state.exposure);
-    gl.uniform1f(gl.getUniformLocation(this.progComposite, 'uSeed'), (this.sampleIndex % 97) * 13.7);
-    gl.uniform2f(gl.getUniformLocation(this.progComposite, 'uResolution'), this.canvas.width, this.canvas.height);
+    gl.uniform1i(this.loc(this.progComposite, 'uBloom'), 1);
+    gl.uniform1f(this.loc(this.progComposite, 'uBloomStrength'), state.bloom);
+    gl.uniform1f(this.loc(this.progComposite, 'uExposure'), state.exposure);
+    gl.uniform1f(this.loc(this.progComposite, 'uSeed'), (this.sampleIndex % 97) * 13.7);
+    gl.uniform2f(this.loc(this.progComposite, 'uResolution'), this.canvas.width, this.canvas.height);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.bindVertexArray(null);
   }
@@ -282,11 +269,11 @@ export class Renderer {
     if (Math.abs(dot(fwd, upRef)) > 0.999) upRef = [0, 0, 1];
     const right = normalize(cross(fwd, upRef));
     const up = cross(right, fwd);
-    gl.uniform3f(gl.getUniformLocation(prog, 'uCamPos'), p[0], p[1], p[2]);
-    gl.uniform3f(gl.getUniformLocation(prog, 'uCamRight'), right[0], right[1], right[2]);
-    gl.uniform3f(gl.getUniformLocation(prog, 'uCamUp'), up[0], up[1], up[2]);
-    gl.uniform3f(gl.getUniformLocation(prog, 'uCamFwd'), fwd[0], fwd[1], fwd[2]);
-    gl.uniform1f(gl.getUniformLocation(prog, 'uTanHalfFov'), Math.tan((state.fov * Math.PI) / 360));
+    gl.uniform3f(this.loc(prog, 'uCamPos'), p[0], p[1], p[2]);
+    gl.uniform3f(this.loc(prog, 'uCamRight'), right[0], right[1], right[2]);
+    gl.uniform3f(this.loc(prog, 'uCamUp'), up[0], up[1], up[2]);
+    gl.uniform3f(this.loc(prog, 'uCamFwd'), fwd[0], fwd[1], fwd[2]);
+    gl.uniform1f(this.loc(prog, 'uTanHalfFov'), Math.tan((state.fov * Math.PI) / 360));
   }
 
   stateKey(state) {
@@ -296,6 +283,20 @@ export class Renderer {
       state.beaming, state.lensing, state.diskOn, state.starBrightness,
       state.nebula, state.maxSteps, this.renderW, this.renderH,
     ].join('|');
+  }
+
+  /** Release every GPU object this renderer owns. */
+  dispose() {
+    const gl = this.gl;
+    for (const prog of [this.progTrace, this.progBright, this.progBlur, this.progComposite]) {
+      if (prog) gl.deleteProgram(prog);
+    }
+    for (const t of [this.hdr, this.accum, this.bloomA, this.bloomB]) {
+      if (t) { gl.deleteTexture(t.tex); gl.deleteFramebuffer(t.fbo); }
+    }
+    if (this.lutTex) gl.deleteTexture(this.lutTex);
+    if (this.vao) gl.deleteVertexArray(this.vao);
+    this._locs.clear();
   }
 
   /** Pixels of the composited canvas, for tests and measurements. */

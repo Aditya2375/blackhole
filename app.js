@@ -7,7 +7,6 @@
  */
 
 import { Renderer } from './renderer.js';
-import { buildStarCubemap } from './starfield.js';
 import {
   B_CRITICAL, M_SUN, R_ISCO, R_PHOTON_SPHERE,
   buildBlackbodyLUT, deflectionAngle, formatDuration, formatLength,
@@ -16,8 +15,9 @@ import {
   staticClockRate, geometricTimeSeconds, toDegrees,
 } from './physics.js';
 import {
-  ergosphereRadius, horizonAngularVelocity, horizonRadius, iscoRadius,
-  orbitalOmegaKerr, orbitalSpeed, photonOrbitRadii, shadowEdges,
+  ergosphereRadius, horizonAngularVelocity, horizonRadius, iscoEfficiency, iscoRadius,
+  orbitClockRateKerr, hoverClockRate, orbitalOmegaKerr, orbitalSpeed, photonOrbitRadii,
+  shadowEdges, shadowOutlineWidth,
 } from './kerr.js';
 
 /* ------------------------------------------------------------------- state */
@@ -52,11 +52,25 @@ const state = { ...defaults, time: 0, moving: false, clockMode: 'hover', clockTa
 
 // Settings can be seeded from the query string, which makes a view shareable
 // and lets the headless checks drive exact camera positions.
+// Ranges a shared link may not push a value outside of. A bad or hostile
+// query string must not be able to ask for a million integration steps or a
+// negative resolution, so every numeric parameter is validated and clamped.
+const LIMITS = {
+  distance: [1.6, 40], inclination: [0.5, 89.5], azimuth: [0, 360], fov: [16, 80],
+  exposure: [0.05, 8], bloom: [0, 2], resolutionScale: [0.3, 1], maxSteps: [200, 4096],
+  diskInner: [0.6, 12], diskOuter: [4, 40], diskTemp: [2000, 30000],
+  diskBrightness: [0, 4], turbulence: [0, 1], starBrightness: [0, 3], nebula: [0, 3],
+  massLog: [0, 10], spin: [-0.998, 0.998], debug: [0, 2],
+};
 {
   const params = new URLSearchParams(location.search);
   for (const [key, raw] of params.entries()) {
     if (!(key in defaults)) continue;
-    state[key] = typeof defaults[key] === 'boolean' ? raw === '1' : parseFloat(raw);
+    if (typeof defaults[key] === 'boolean') { state[key] = raw === '1' || raw === 'true'; continue; }
+    const value = parseFloat(raw);
+    if (!Number.isFinite(value)) continue;
+    const range = LIMITS[key];
+    state[key] = range ? Math.min(range[1], Math.max(range[0], value)) : value;
   }
 }
 
@@ -74,6 +88,7 @@ const bootEl = document.getElementById('boot');
 const bootStatus = document.getElementById('boot-status');
 
 window.addEventListener('error', (event) => {
+  if (!document.getElementById('fallback')?.hidden) return;
   const message = `${event.message} (${event.filename}:${event.lineno})`;
   document.title = `ERROR ${message}`;
   bootStatus.textContent = message;
@@ -84,12 +99,23 @@ let renderer;
 try {
   renderer = new Renderer(canvas);
   renderer.setBlackbodyLUT(buildBlackbodyLUT(512));
-  bootStatus.textContent = 'baking star field';
-  renderer.setSky(buildStarCubemap({ size: 1024, stars: 12000 }));
+  bootStatus.textContent = 'ready';
 } catch (err) {
-  bootStatus.textContent = String(err.message || err);
+  // A device without WebGL 2 still gets a useful page: the static frame and
+  // an explanation, instead of a blank canvas.
+  const fallback = document.getElementById('fallback');
+  if (fallback) fallback.hidden = false;
+  bootEl.classList.add('done');
+  console.error('Event Horizon: cannot start the renderer', err);
   throw err;
 }
+
+// A lost GPU context is recoverable: block input, then reload on restore.
+canvas.addEventListener('webglcontextlost', (event) => {
+  event.preventDefault();
+  document.body.classList.add('context-lost');
+});
+canvas.addEventListener('webglcontextrestored', () => location.reload());
 
 /* ------------------------------------------------------------------ controls */
 
@@ -101,7 +127,10 @@ function section(title) {
   return el;
 }
 
+const formatters = {};
+
 function slider(parent, { key, label, min, max, step, format, note }) {
+  formatters[key] = format;
   const wrap = document.createElement('div');
   wrap.className = 'control';
   const id = `ctl-${key}`;
@@ -127,7 +156,7 @@ function slider(parent, { key, label, min, max, step, format, note }) {
 function toggle(parent, { key, label, onChange }) {
   const wrap = document.createElement('label');
   wrap.className = 'switch';
-  wrap.innerHTML = `<span>${label}</span><input type="checkbox"><i class="track"></i>`;
+  wrap.innerHTML = `<span>${label}</span><input type="checkbox" data-key="${key}"><i class="track"></i>`;
   parent.appendChild(wrap);
   const input = wrap.querySelector('input');
   input.checked = state[key];
@@ -280,23 +309,11 @@ panel.appendChild(checkOut);
 
 document.getElementById('btn-reset').addEventListener('click', () => {
   Object.assign(state, defaults);
-  document.querySelectorAll('#panel input[type=range]').forEach((input) => {
-    const key = input.id.replace('ctl-', '');
-    if (key in defaults) { input.value = state[key]; input.dispatchEvent(new Event('input')); }
-  });
-  document.querySelectorAll('#panel input[type=checkbox]').forEach((input) => {
-    const key = input.closest('.switch').querySelector('span').textContent;
-  });
-  document.querySelectorAll('#panel select').forEach((sel) => {
-    const key = sel.id.replace('ctl-', '');
-    if (key in defaults) { sel.value = String(state[key]); sel.dispatchEvent(new Event('change')); }
-  });
-  document.querySelectorAll('#panel input[type=checkbox]').forEach((input, i) => {
-    const keys = ['autoOrbit', 'lensing', 'beaming', 'diskOn', 'animate'];
-    if (keys[i] !== undefined) { input.checked = state[keys[i]]; }
-  });
+  syncAllControls();
   state.time = 0;
+  state.moving = true;
   updateReadout();
+  updateClocks();
 });
 
 document.getElementById('btn-check').addEventListener('click', () => {
@@ -380,11 +397,12 @@ function updateReadout() {
     ['mass', `${Math.pow(10, state.massLog).toExponential(2)} M☉`],
     ['spin  a/M', a.toFixed(3)],
     ['horizon  r+', `${(rPlus / 2).toFixed(3)} rs  (${rPlus.toFixed(2)} M)`],
-    ['ergosphere (equator)', '1.00 rs  (2 M)'],
+    ['ergosphere (equator)', `${(ergosphereRadius(Math.PI / 2, a) / 2).toFixed(3)} rs  (${ergosphereRadius(Math.PI / 2, a).toFixed(2)} M)`],
     ['ISCO', `${(rIsco / 2).toFixed(3)} rs  (${rIsco.toFixed(2)} M)`],
     ['photon orbits', `${(ph.prograde / 2).toFixed(2)} / ${(ph.retrograde / 2).toFixed(2)} rs`],
     ['horizon spin  Ω_H', `${omegaH.toFixed(4)} c³/GM`],
     ['speed at ISCO', `${vIsco.toFixed(3)} c`],
+    ['disk efficiency', `${(iscoEfficiency(a) * 100).toFixed(1)}% of rest mass`],
     ['ISCO orbit takes', formatDuration(iscoPeriod)],
     ['shadow width', `${(width / 2).toFixed(2)} rs · ${toDegrees(angular).toFixed(2)}° from here`],
     ['shadow if 8.15 kpc away', `${microAs < 1e6 ? microAs.toFixed(1) + ' µas' : (microAs / 1e6).toFixed(1) + ' arcsec'}`],
@@ -411,17 +429,18 @@ function updateClocks() {
   const timeUnit = geometricTimeSeconds(m);
   const r = state.distance;
 
+  const thetaObs = (90 - state.inclination) * Math.PI / 180;
   if (state.clockMode === 'hover') {
-    const rate = staticClockRate(r);
+    const rate = hoverClockRate(r * 2, thetaObs, state.spin);
     clockBody.innerHTML = `
       <div class="clock-line"><span>hovering at</span><span>${r.toFixed(2)} rs</span></div>
       <div class="clock-line"><span>dτ / dt</span><span>${rate.toFixed(6)}</span></div>
       <div class="clock-line"><span>1 s here =</span><span>${(1 / rate).toFixed(4)} s distant</span></div>
       <div class="clock-line"><span>redshift 1+z</span><span>${(1 / rate).toFixed(4)}</span></div>
-      <div class="note">A clock parked at fixed radius runs slow by sqrt(1 - rs/r). Nothing free-falls here; holding station costs thrust.</div>`;
+      <div class="note">A clock parked at fixed radius runs slow by the lapse sqrt(&minus;g<sub>tt</sub>) = sqrt(&Sigma;&Delta;/A). With spin the rate also depends on the angle, because the frame dragging changes with latitude.</div>`;
   } else if (state.clockMode === 'orbit') {
-    const rate = orbitClockRate(r);
-    const period = orbitalPeriod(r) * timeUnit;
+    const rate = orbitClockRateKerr(r * 2, state.spin);
+    const period = (2 * Math.PI) / orbitalOmegaKerr(r * 2, state.spin) * timeUnit;
     clockBody.innerHTML = `
       <div class="clock-line"><span>circular orbit at</span><span>${r.toFixed(2)} rs</span></div>
       <div class="clock-line"><span>dτ / dt</span><span>${rate > 0 ? rate.toFixed(6) : 'no orbit'}</span></div>
@@ -471,7 +490,7 @@ canvas.addEventListener('pointerup', (e) => {
   canvas.releasePointerCapture(e.pointerId);
 });
 canvas.addEventListener('pointermove', (e) => {
-  if (!dragging) return;
+  if (!dragging || pointers.size >= 2) return;
   const dx = e.clientX - lastPointer.x;
   const dy = e.clientY - lastPointer.y;
   lastPointer = { x: e.clientX, y: e.clientY };
@@ -490,16 +509,80 @@ canvas.addEventListener('wheel', (e) => {
   syncSlider('distance');
 }, { passive: false });
 
+/* Touch: one finger orbits, two fingers pinch to zoom and twist to rotate,
+   double tap resets the camera. Pointer events cover touch, pen and mouse. */
+const pointers = new Map();
+let pinchStart = 0;
+let pinchDistance = 0;
+let lastTap = 0;
+
+function pointerSpread() {
+  const pts = [...pointers.values()];
+  if (pts.length < 2) return 0;
+  return Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+}
+
+canvas.addEventListener('pointerdown', (e) => {
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pointers.size === 2) {
+    pinchStart = pointerSpread();
+    pinchDistance = state.distance;
+  }
+  if (e.pointerType === 'touch') {
+    const now = performance.now();
+    if (now - lastTap < 320 && pointers.size === 1) {
+      state.distance = defaults.distance;
+      state.inclination = defaults.inclination;
+      state.azimuth = defaults.azimuth;
+      state.moving = true;
+      syncSlider('distance'); syncSlider('inclination'); syncSlider('azimuth');
+    }
+    lastTap = now;
+  }
+});
+
+canvas.addEventListener('pointerup', (e) => {
+  pointers.delete(e.pointerId);
+  if (pointers.size < 2) pinchStart = 0;
+});
+
+canvas.addEventListener('pointercancel', (e) => {
+  pointers.delete(e.pointerId);
+  pinchStart = 0;
+});
+
+canvas.addEventListener('pointermove', (e) => {
+  if (!pointers.has(e.pointerId)) return;
+  const prev = pointers.get(e.pointerId);
+  const prevMid = pointers.size === 2
+    ? { x: (prev.x + [...pointers.entries()].find(([id]) => id !== e.pointerId)[1].x) / 2,
+        y: (prev.y + [...pointers.entries()].find(([id]) => id !== e.pointerId)[1].y) / 2 }
+    : null;
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+  if (pointers.size >= 2) {
+    const spread = pointerSpread();
+    if (pinchStart > 0 && spread > 0) {
+      state.distance = Math.min(40, Math.max(1.6, pinchDistance * (pinchStart / spread)));
+      syncSlider('distance');
+    }
+    if (prevMid) {
+      const pts = [...pointers.values()];
+      const mid = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
+      state.azimuth = (state.azimuth + (mid.x - prevMid.x) * 0.3 + 360) % 360;
+      state.inclination = Math.min(89.5, Math.max(0.5, state.inclination - (mid.y - prevMid.y) * 0.15));
+      syncSlider('azimuth'); syncSlider('inclination');
+    }
+    state.moving = true;
+  }
+});
+
 function syncSlider(key) {
   const input = document.getElementById(`ctl-${key}`);
   if (!input) return;
   input.value = state[key];
   const out = input.parentElement.querySelector('output');
-  if (out) {
-    if (key === 'distance') out.textContent = `${state.distance.toFixed(2)} rs`;
-    if (key === 'inclination') out.textContent = `${state.inclination.toFixed(1)}°`;
-    if (key === 'azimuth') out.textContent = `${state.azimuth.toFixed(0)}°`;
-  }
+  if (out && formatters[key]) out.textContent = formatters[key](state[key]);
 }
 
 window.addEventListener('keydown', (e) => {
@@ -523,6 +606,11 @@ document.getElementById('toggle-panel').addEventListener('click', (e) => {
 /* --------------------------------------------------------------- main loop */
 
 let last = performance.now();
+let booted = false;
+let qualityTimer = 0;
+let slowFrames = 0;
+let fastFrames = 0;
+let clockTick = 0;
 let fpsAccum = 0;
 let fpsFrames = 0;
 
@@ -552,6 +640,8 @@ function frame(now) {
   });
   state.moving = false;
 
+  if (!booted) { booted = true; bootEl.classList.add('done'); }
+
   fpsAccum += dt;
   fpsFrames++;
   if (fpsAccum > 0.5) {
@@ -560,7 +650,26 @@ function frame(now) {
     fpsAccum = 0;
     fpsFrames = 0;
   }
-  if (state.clockMode === 'infall') updateClocks();
+  // Adaptive quality: keep the frame rate usable on phones and integrated
+  // GPUs by trading render scale and integration steps, never correctness.
+  qualityTimer += dt;
+  if (qualityTimer > 1.5) {
+    const fps = fpsFrames / Math.max(fpsAccum, 1e-3);
+    qualityTimer = 0;
+    if (fps < 26) { slowFrames++; fastFrames = 0; } else if (fps > 52) { fastFrames++; slowFrames = 0; }
+    if (slowFrames >= 2 && state.resolutionScale > 0.4) {
+      state.resolutionScale = Math.max(0.4, state.resolutionScale - 0.1);
+      if (state.resolutionScale <= 0.4 && state.maxSteps > 200) state.maxSteps = Math.max(200, state.maxSteps - 60);
+      slowFrames = 0;
+      syncSlider('resolutionScale'); syncSlider('maxSteps');
+    } else if (fastFrames >= 3 && state.resolutionScale < 1) {
+      state.resolutionScale = Math.min(1, state.resolutionScale + 0.05);
+      fastFrames = 0;
+      syncSlider('resolutionScale');
+    }
+  }
+  clockTick = (clockTick + 1) % 12;
+  if (clockTick === 0) updateClocks();
   requestAnimationFrame(frame);
 }
 
