@@ -598,10 +598,18 @@ window.addEventListener('keydown', (e) => {
   }
 });
 
-document.getElementById('toggle-panel').addEventListener('click', (e) => {
+const toggleBtn = document.getElementById('toggle-panel');
+toggleBtn.addEventListener('click', (e) => {
   const hidden = panel.classList.toggle('hidden');
   e.currentTarget.setAttribute('aria-expanded', String(!hidden));
 });
+
+// On a phone the controls are a bottom sheet: start closed so the render is
+// visible, and let the Controls button open it.
+if (window.matchMedia('(max-width: 720px)').matches) {
+  panel.classList.add('hidden');
+  toggleBtn.setAttribute('aria-expanded', 'false');
+}
 
 /* --------------------------------------------------------------- main loop */
 

@@ -110,6 +110,7 @@ html, body {
   font-size: 12px;
   letter-spacing: 0.3em;
   color: var(--ink);
+  white-space: nowrap;
 }
 .brand-sub {
   font-size: 11px;
@@ -408,13 +409,16 @@ select {
 @media (max-width: 720px) {
   #bar { height: 46px; padding: 0 12px; }
   .brand-sub { display: none; }
+  .brand-name { font-size: 10px; letter-spacing: 0.18em; }
+  .fps { font-size: 9px; }
+  #bar .bar-right { gap: 8px; }
   #panel {
     top: auto;
     bottom: 0;
     left: 0;
     right: 0;
     width: 100%;
-    max-height: 62vh;
+    max-height: 58vh;
     border-radius: 10px 10px 0 0;
     padding-bottom: 22px;
   }
