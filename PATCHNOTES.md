@@ -1,3 +1,42 @@
+# Patch notes — v2.1
+
+## Fixed
+
+- **ZAMO photon normalisation.** The initial `p^t` carried a spurious
+  `ω n_φ/√g_φφ` term; for a unit-energy photon it is exactly `1/α`. The old
+  form shifted the conserved `E` and `L` by about 4% at 3.2M from the hole,
+  moving the redshift and the shadow edge. Fixed in the shader and the CPU
+  twin, with the existing checks still green.
+- **Step budget.** The integrator loop was capped at 2048 steps while the
+  slider went to 3000; the ceiling is now 4096 and the slider matches it.
+- **Photon-ring resolution.** The step control now limits `dφ` as well as
+  `dr` and `dθ`, so rays that wind around the photon sphere are resolved.
+
+## Changed
+
+- **Tone curve.** The ACES fit clipped the beamed inner disk to white. A
+  log-domain filmic curve maps about ten stops, keeps the approaching side's
+  colour and filaments, and leaves the receding side visible.
+- **Disk texture.** Two turbulence scales plus a spiral arm, advected at the
+  Kerr orbital rate, so the disk reads as sheared gas instead of a gradient.
+- **Sky.** The baked cube map is replaced by an analytic star field generated
+  from the direction itself (one hashed star per spherical cell), with a
+  procedural galactic band and dust. No texture, no load stall, and the stars
+  lens exactly. (A first attempt with a float lattice hash produced blocks;
+  the cause was the star's angular size, not the hash, and the current
+  version ties it to the pixel size.)
+
+## Added
+
+- Bardeen's closed-form shadow outline and the ISCO radiative efficiency.
+- Kerr clock rates for the hover and orbit modes.
+- Pinch zoom, two-finger orbit, double-tap reset, validated URL parameters,
+  adaptive resolution, a WebGL 2 fallback page, GPU context-loss recovery and
+  `Renderer.dispose()`.
+- `WALKTHROUGH.md`.
+
+---
+
 # Patch notes — v2.0 "Spin"
 
 Version 1 went up on 12 December and stopped there: a non-spinning

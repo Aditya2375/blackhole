@@ -102,8 +102,7 @@ No framework and no build step. Plain ES modules loaded straight by the browser:
 | `renderer.js` | WebGL2 plumbing: targets, programs, accumulation, resize |
 | `kerr.js` | Kerr geometry, circular orbits, redshift, CPU geodesic integrator |
 | `physics.js` | Schwarzschild geometry, blackbody colour, formatting |
-| `starfield.js` | bakes the sky cube map |
-| `app.js` | interface, camera, render loop |
+| `app.js` | interface, camera, touch input, render loop |
 | `kerr.test.mjs` | 40 checks of the rotating-hole geometry and integrator |
 | `physics.test.mjs` | 35 checks of the non-spinning geometry |
 
@@ -117,8 +116,16 @@ equations in the paper.
   magnetohydrodynamic simulation. No jets, no corona.
 - The sky is procedural (magnitude distribution and blackbody colours), not a
   real star catalogue.
-- Time dilation is shown for the non-spinning case only; the Kerr clock
-  formulas are in `kerr.js` but not yet wired into the panel.
+- The free-fall clock is the closed-form Schwarzschild solution; the hover and
+  orbit clocks use the Kerr formulas.
+
+## The maths, written out
+
+`WALKTHROUGH.md` derives every equation this program uses — the Kerr metric,
+the geodesic equations, the Carter constant, the ZAMO initial conditions, the
+redshift factor, the Novikov–Thorne profile, the colour pipeline and the tone
+curve — and maps each one to the function that implements it. It is written so
+the project can be explained end to end without reading the code first.
 
 ## Licence
 

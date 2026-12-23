@@ -12,6 +12,15 @@
 <body>
 <canvas id="view" aria-label="Black hole render"></canvas>
 
+<div id="fallback" class="fallback" hidden>
+  <div class="fallback-inner">
+    <img src="preview.png" alt="A spinning black hole: shadow, photon ring and a lensed accretion disk">
+    <h1>This browser cannot run the live renderer</h1>
+    <p>Event Horizon needs WebGL 2, which this browser or device has turned off. The picture above is a frame from the same code on a machine that can run it.</p>
+    <p>Try a current Chrome, Edge, Firefox or Safari with hardware acceleration enabled, then reload this page.</p>
+  </div>
+</div>
+
 <div id="boot" class="boot">
   <div class="boot-inner">
     <div class="boot-title">EVENT HORIZON</div>
