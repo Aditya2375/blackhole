@@ -153,8 +153,9 @@ vec3 starLayer(vec3 dir, float cells, float density, float gain, uint seed) {
 
 vec3 sky(vec3 dir) {
   vec3 c = vec3(0.0);
-  c += starLayer(dir, 30.0, 0.04, 9.0, 1u);
-  c += starLayer(dir, 80.0, 0.015, 3.0, 7919u);
+  c += starLayer(dir, 24.0, 0.09, 11.0, 1u);
+  c += starLayer(dir, 58.0, 0.055, 4.5, 7919u);
+  c += starLayer(dir, 130.0, 0.05, 1.6, 104729u);
   // A faint galactic band with dust lanes, tilted across the sky.
   vec3 pole = normalize(vec3(0.31, 0.78, -0.54));
   float lat = dot(dir, pole);
@@ -506,19 +507,12 @@ uniform float uExposure;
 uniform float uSeed;
 uniform vec2 uResolution;
 
-// Log-domain filmic curve. The frame spans about ten stops between the
-// receding outer disk and the beamed inner edge, so a display-referred log
-// map keeps both ends readable: the approaching side rolls off instead of
-// clipping to a white smear, and the receding side stays visible.
+// ACES filmic curve (Narkowicz fit). This is the curve the renderer was
+// tuned around: it keeps the disk's colour separation, gives the beamed edge
+// a clean white core, and rolls the sky off without flattening the shadows.
 vec3 tonemap(vec3 c) {
-  float L = max(dot(c, vec3(0.2126, 0.7152, 0.0722)), 1e-6);
-  float t = clamp((log2(L) + 7.0) / 13.0, 0.0, 1.0);
-  t = t * t * (3.0 - 2.0 * t);
-  vec3 outCol = c * (t / L);
-  // Film-like highlight desaturation: bright cores go white rather than
-  // letting one channel clip first.
-  outCol = mix(outCol, vec3(t), smoothstep(0.72, 1.0, t) * 0.35);
-  return clamp(outCol, 0.0, 1.0);
+  const float a = 2.51, b = 0.03, cc = 2.43, d = 0.59, e = 0.14;
+  return clamp((c * (a * c + b)) / (c * (cc * c + d) + e), 0.0, 1.0);
 }
 
 vec3 toSRGB(vec3 c) {

@@ -23,14 +23,14 @@ import {
 /* ------------------------------------------------------------------- state */
 
 const defaults = {
-  distance: 22,          // rs
-  inclination: 10,       // degrees above the disk plane (0 = edge-on)
+  distance: 26,          // rs
+  inclination: 8,        // degrees above the disk plane (0 = edge-on)
   azimuth: 28,           // degrees
-  fov: 44,               // vertical field of view, degrees
-  exposure: 0.85,
-  bloom: 0.08,
-  resolutionScale: 0.75,
-  maxSteps: 240,
+  fov: 38,               // vertical field of view, degrees
+  exposure: 1.0,
+  bloom: 0.18,
+  resolutionScale: 1.0,
+  maxSteps: 320,
   diskInner: 3.0,        // rs (the ISCO for Schwarzschild)
   diskOuter: 12.0,       // rs
   diskTemp: 7000,        // kelvin, peak of the profile
@@ -78,8 +78,15 @@ const LIMITS = {
 // field of view and step back a little to keep the whole disk in frame.
 if (window.innerWidth <= 600 && window.innerHeight > window.innerWidth) {
   const params = new URLSearchParams(location.search);
-  if (!params.has('fov')) state.fov = 58;
-  if (!params.has('distance')) state.distance = 28;
+  if (!params.has('fov')) { state.fov = 58; defaults.fov = 58; }
+  if (!params.has('distance')) { state.distance = 28; defaults.distance = 28; }
+}
+
+// Any change that alters the picture has to wake the renderer back up: once
+// the still image has settled, nothing is traced until something moves.
+function markDirty() {
+  state.moving = true;
+  lastInteraction = performance.now();
 }
 
 // The disk sits on the ISCO unless a link pinned its own inner edge.
@@ -174,6 +181,7 @@ function toggle(parent, { key, label, onChange }) {
     state[key] = input.checked;
     if (onChange) onChange(input.checked);
     updateReadout();
+    markDirty();
   });
   return input;
 }
@@ -191,6 +199,7 @@ function choice(parent, { key, label, options, onChange }) {
     state[key] = parseFloat(select.value);
     if (onChange) onChange(state[key]);
     updateReadout();
+    markDirty();
   });
   return select;
 }
@@ -619,7 +628,13 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'Space') {
     e.preventDefault();
     state.animate = !state.animate;
+    const box = document.querySelector('#panel input[data-key="animate"]');
+    if (box) box.checked = state.animate;
     updateReadout();
+    markDirty();
+  } else if (e.key === 'Escape') {
+    panel.classList.add('hidden');
+    toggleBtn.setAttribute('aria-expanded', 'false');
   } else if (e.key === 'h' || e.key === 'H') {
     document.body.classList.toggle('ui-hidden');
   } else if (e.key === 'r' || e.key === 'R') {
@@ -714,7 +729,7 @@ function frame(now) {
   // Adaptive quality: keep the frame rate usable on phones and integrated
   // GPUs by trading render scale and integration steps, never correctness.
   qualityTimer += dt;
-  if (qualityTimer > 1.5) {
+  if (!idle && qualityTimer > 1.5) {
     const fps = fpsFrames / Math.max(fpsAccum, 1e-3);
     qualityTimer = 0;
     if (fps < 26) { slowFrames++; fastFrames = 0; } else if (fps > 52) { fastFrames++; slowFrames = 0; }
