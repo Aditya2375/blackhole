@@ -42,7 +42,11 @@
 
 <aside id="panel" aria-label="Controls"></aside>
 
-<section id="readout" aria-label="Physical quantities"></section>
+<section id="hud" aria-label="Physical state">
+  <div id="hud-key" class="hud-key"></div>
+  <button id="hud-more" class="hud-more" aria-expanded="false">Details</button>
+  <div id="hud-full" class="hud-full" hidden></div>
+</section>
 
 <section id="clocks" aria-label="Time dilation">
   <h2>Clocks</h2>
@@ -58,7 +62,7 @@
 </section>
 
 <footer id="hint">
-  <span>drag to orbit</span><span>scroll to zoom</span><span>space pauses the disk</span><span>H hides the interface</span>
+  <span>drag to orbit</span><span>scroll or pinch to zoom</span><span>space animates the disk</span><span>H hides the interface</span>
 </footer>
 
 <script type="module" src="app.js"></script>

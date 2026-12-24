@@ -23,14 +23,14 @@ import {
 /* ------------------------------------------------------------------- state */
 
 const defaults = {
-  distance: 26,          // rs
-  inclination: 8,        // degrees above the disk plane (0 = edge-on)
+  distance: 22,          // rs
+  inclination: 10,       // degrees above the disk plane (0 = edge-on)
   azimuth: 28,           // degrees
-  fov: 38,               // vertical field of view, degrees
-  exposure: 1.0,
-  bloom: 0.18,
-  resolutionScale: 0.85,
-  maxSteps: 320,
+  fov: 44,               // vertical field of view, degrees
+  exposure: 0.85,
+  bloom: 0.08,
+  resolutionScale: 0.8,
+  maxSteps: 260,
   diskInner: 3.0,        // rs (the ISCO for Schwarzschild)
   diskOuter: 12.0,       // rs
   diskTemp: 7000,        // kelvin, peak of the profile
@@ -41,7 +41,7 @@ const defaults = {
   lensing: true,
   beaming: true,
   diskOn: true,
-  animate: true,
+  animate: false,
   autoOrbit: false,
   massLog: 6.0,          // log10(M / Msun), default 10^6
   spin: 0.0,             // a = J/M^2, 0 = Schwarzschild
@@ -81,7 +81,9 @@ if (!(new URLSearchParams(location.search)).has('diskInner')) {
 
 const canvas = document.getElementById('view');
 const panel = document.getElementById('panel');
-const readout = document.getElementById('readout');
+const readout = document.getElementById('hud-full');
+const hudKey = document.getElementById('hud-key');
+const hudMore = document.getElementById('hud-more');
 const clockBody = document.getElementById('clock-body');
 const fpsEl = document.getElementById('fps');
 const bootEl = document.getElementById('boot');
@@ -135,9 +137,8 @@ function slider(parent, { key, label, min, max, step, format, note }) {
   wrap.className = 'control';
   const id = `ctl-${key}`;
   wrap.innerHTML = `
-    <div class="control-head"><label for="${id}">${label}</label><output for="${id}"></output></div>
-    <input type="range" id="${id}" min="${min}" max="${max}" step="${step}">
-    ${note ? `<div class="note">${note}</div>` : ''}`;
+    <div class="control-head"><label for="${id}" title="${note || ''}">${label}</label><output for="${id}"></output></div>
+    <input type="range" id="${id}" min="${min}" max="${max}" step="${step}">`;
   parent.appendChild(wrap);
   const input = wrap.querySelector('input');
   const out = wrap.querySelector('output');
@@ -149,6 +150,7 @@ function slider(parent, { key, label, min, max, step, format, note }) {
     paint();
     updateReadout();
     state.moving = true;
+    lastInteraction = performance.now();
   });
   return { input, paint };
 }
@@ -410,10 +412,22 @@ function updateReadout() {
     ['disk peak T', `${(state.diskTemp / 1000).toFixed(1)} kK`],
     ['clock at camera', `${staticClockRate(rCam).toFixed(5)} x distant`],
   ];
-  readout.innerHTML = `<h2>Physical state</h2>` + rows.map(
+  const keyRows = new Set(['mass', 'spin  a/M', 'ISCO', 'shadow width']);
+  hudKey.innerHTML = rows
+    .filter(([k]) => keyRows.has(k))
+    .map(([k, v]) => `<div class="chip"><span>${k}</span><b>${v}</b></div>`)
+    .join('');
+  readout.innerHTML = rows.map(
     ([k, v]) => `<div class="row"><span>${k}</span><span>${v}</span></div>`
   ).join('');
 }
+
+hudMore.addEventListener('click', (e) => {
+  const open = readout.hidden;
+  readout.hidden = !open;
+  e.currentTarget.setAttribute('aria-expanded', String(open));
+  e.currentTarget.textContent = open ? 'Hide' : 'Details';
+});
 
 /* ------------------------------------------------------------------- clocks */
 
@@ -481,6 +495,7 @@ let dragging = false;
 let lastPointer = { x: 0, y: 0 };
 
 canvas.addEventListener('pointerdown', (e) => {
+  lastInteraction = performance.now();
   dragging = true;
   lastPointer = { x: e.clientX, y: e.clientY };
   canvas.setPointerCapture(e.pointerId);
@@ -506,6 +521,7 @@ canvas.addEventListener('wheel', (e) => {
   const factor = Math.exp(e.deltaY * 0.0012);
   state.distance = Math.min(40, Math.max(1.6, state.distance * factor));
   state.moving = true;
+  lastInteraction = performance.now();
   syncSlider('distance');
 }, { passive: false });
 
@@ -585,6 +601,11 @@ function syncSlider(key) {
   if (out && formatters[key]) out.textContent = formatters[key](state[key]);
 }
 
+window.addEventListener('resize', () => {
+  state.moving = true;
+  lastInteraction = performance.now();
+});
+
 window.addEventListener('keydown', (e) => {
   if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
   if (e.code === 'Space') {
@@ -604,16 +625,22 @@ toggleBtn.addEventListener('click', (e) => {
   e.currentTarget.setAttribute('aria-expanded', String(!hidden));
 });
 
-// On a phone the controls are a bottom sheet: start closed so the render is
-// visible, and let the Controls button open it.
-if (window.matchMedia('(max-width: 720px)').matches) {
-  panel.classList.add('hidden');
-  toggleBtn.setAttribute('aria-expanded', 'false');
+// Start with the controls closed so the first thing on screen is the hole,
+// not a wall of sliders.
+panel.classList.add('hidden');
+toggleBtn.setAttribute('aria-expanded', 'false');
+
+// The clocks belong in the drawer, not floating over the picture.
+const clocksSection = document.getElementById('clocks');
+if (clocksSection) {
+  clocksSection.classList.add('in-panel');
+  panel.appendChild(clocksSection);
 }
 
 /* --------------------------------------------------------------- main loop */
 
 let last = performance.now();
+let lastInteraction = 0;
 let booted = false;
 let qualityTimer = 0;
 let slowFrames = 0;
@@ -637,24 +664,41 @@ function frame(now) {
     if (state.clockTau > infallProperTime(50, 1.001)) state.clockTau = 0;
   }
 
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  renderer.resize(window.innerWidth, window.innerHeight, dpr, state.resolutionScale);
+  // Two rendering modes. While the camera or a slider is moving, trace at a
+  // lower resolution and step count so interaction stays light. Once the view
+  // has been still for a moment, render at full quality, accumulate a clean
+  // image, and then stop tracing entirely until something changes.
+  const nowMs = performance.now();
+  const interacting = state.moving || state.animate;
+  if (interacting) lastInteraction = nowMs;
+  const idle = !interacting && nowMs - lastInteraction > 160;
+  const TARGET_SAMPLES = 40;
+  const settled = idle && renderer.accumCount >= TARGET_SAMPLES;
 
-  const camPos = cameraPosition();
-  renderer.render({
-    ...state,
-    camPos,
-    moving: state.moving || state.animate,
-  });
+  const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+  const scale = idle ? state.resolutionScale : Math.min(state.resolutionScale, 0.55);
+  const steps = idle ? state.maxSteps : Math.min(state.maxSteps, 170);
+
+  if (!settled) {
+    renderer.resize(window.innerWidth, window.innerHeight, dpr, scale);
+    renderer.render({
+      ...state,
+      camPos: cameraPosition(),
+      maxSteps: steps,
+      moving: !idle,
+    });
+  }
   state.moving = false;
 
   if (!booted) { booted = true; bootEl.classList.add('done'); }
 
-  fpsAccum += dt;
-  fpsFrames++;
+  if (!settled) {
+    fpsAccum += dt;
+    fpsFrames++;
+  }
   if (fpsAccum > 0.5) {
     const fps = fpsFrames / fpsAccum;
-    fpsEl.textContent = `${fps.toFixed(0)} fps · ${renderer.accumCount} samples`;
+    fpsEl.textContent = settled ? 'settled' : `${fps.toFixed(0)} fps`;
     fpsAccum = 0;
     fpsFrames = 0;
   }
