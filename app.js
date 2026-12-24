@@ -700,15 +700,16 @@ function frame(now) {
 
   if (!booted) { booted = true; bootEl.classList.add('done'); }
 
-  if (!settled) {
+  if (settled) {
+    if (fpsEl.textContent !== 'settled') fpsEl.textContent = 'settled';
+  } else {
     fpsAccum += dt;
     fpsFrames++;
-  }
-  if (fpsAccum > 0.5) {
-    const fps = fpsFrames / fpsAccum;
-    fpsEl.textContent = settled ? 'settled' : `${fps.toFixed(0)} fps`;
-    fpsAccum = 0;
-    fpsFrames = 0;
+    if (fpsAccum > 0.5) {
+      fpsEl.textContent = `${(fpsFrames / fpsAccum).toFixed(0)} fps`;
+      fpsAccum = 0;
+      fpsFrames = 0;
+    }
   }
   // Adaptive quality: keep the frame rate usable on phones and integrated
   // GPUs by trading render scale and integration steps, never correctness.
