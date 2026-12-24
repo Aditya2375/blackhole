@@ -29,8 +29,8 @@ const defaults = {
   fov: 44,               // vertical field of view, degrees
   exposure: 0.85,
   bloom: 0.08,
-  resolutionScale: 0.8,
-  maxSteps: 260,
+  resolutionScale: 0.75,
+  maxSteps: 240,
   diskInner: 3.0,        // rs (the ISCO for Schwarzschild)
   diskOuter: 12.0,       // rs
   diskTemp: 7000,        // kelvin, peak of the profile
@@ -72,6 +72,14 @@ const LIMITS = {
     const range = LIMITS[key];
     state[key] = range ? Math.min(range[1], Math.max(range[0], value)) : value;
   }
+}
+
+// A portrait phone sees a narrow horizontal slice of the sky, so open the
+// field of view and step back a little to keep the whole disk in frame.
+if (window.innerWidth <= 600 && window.innerHeight > window.innerWidth) {
+  const params = new URLSearchParams(location.search);
+  if (!params.has('fov')) state.fov = 58;
+  if (!params.has('distance')) state.distance = 28;
 }
 
 // The disk sits on the ISCO unless a link pinned its own inner edge.
@@ -676,8 +684,8 @@ function frame(now) {
   const settled = idle && renderer.accumCount >= TARGET_SAMPLES;
 
   const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-  const scale = idle ? state.resolutionScale : Math.min(state.resolutionScale, 0.55);
-  const steps = idle ? state.maxSteps : Math.min(state.maxSteps, 170);
+  const scale = idle ? state.resolutionScale : Math.min(state.resolutionScale, 0.45);
+  const steps = idle ? state.maxSteps : Math.min(state.maxSteps, 150);
 
   if (!settled) {
     renderer.resize(window.innerWidth, window.innerHeight, dpr, scale);
