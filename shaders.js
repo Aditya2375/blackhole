@@ -144,7 +144,7 @@ vec3 starLayer(vec3 dir, float cells, float density, float gain, uint seed) {
   float ang = acos(clamp(dot(dir, starDir), -1.0, 1.0));
   // About one pixel across, so a star is a point rather than a blob and the
   // field does not turn into a wall of overlapping discs.
-  float sigma = max(0.0007, 0.65 * uTanHalfFov * 2.0 / uResolution.y);
+  float sigma = max(0.0009, 0.9 * uTanHalfFov * 2.0 / uResolution.y);
   float mag = pow(rnd(h2), 3.5);
   float temp = mix(3000.0, 14000.0, pow(rnd(h3), 1.6));
   float bright = exp(-0.5 * ang * ang / (sigma * sigma)) * gain * (0.05 + mag);
@@ -153,9 +153,9 @@ vec3 starLayer(vec3 dir, float cells, float density, float gain, uint seed) {
 
 vec3 sky(vec3 dir) {
   vec3 c = vec3(0.0);
-  c += starLayer(dir, 24.0, 0.09, 11.0, 1u);
-  c += starLayer(dir, 58.0, 0.055, 4.5, 7919u);
-  c += starLayer(dir, 130.0, 0.05, 1.6, 104729u);
+  c += starLayer(dir, 24.0, 0.07, 7.0, 1u);
+  c += starLayer(dir, 58.0, 0.045, 2.6, 7919u);
+  c += starLayer(dir, 130.0, 0.04, 0.9, 104729u);
   // A faint galactic band with dust lanes, tilted across the sky.
   vec3 pole = normalize(vec3(0.31, 0.78, -0.54));
   float lat = dot(dir, pole);
