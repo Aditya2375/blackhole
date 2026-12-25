@@ -88,7 +88,7 @@ export function buildStarCubemap({ size = FACE_SIZE, stars = 24000, seed = 20261
     const [face, fu, fv] = dirToFaceUV(dir);
     const cx = ((fu + 1) * 0.5) * size;
     const cy = ((fv + 1) * 0.5) * size;
-    const sigma = 1.35;                  // texels: a star is a small disc, not a single texel, so it survives mipmapping and the per-sample jitter as a round point instead of a dash
+    const sigma = 0.75;                  // texels
     const reach = Math.ceil(sigma * 3);
     const data = faces[face];
 
