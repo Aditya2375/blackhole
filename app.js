@@ -7,6 +7,7 @@
  */
 
 import { Renderer } from './renderer.js';
+import { buildStarCubemap } from './starfield.js';
 import {
   B_CRITICAL, M_SUN, R_ISCO, R_PHOTON_SPHERE,
   buildBlackbodyLUT, deflectionAngle, formatDuration, formatLength,
@@ -753,6 +754,24 @@ updateReadout();
 updateClocks();
 requestAnimationFrame(frame);
 setTimeout(() => bootEl.classList.add('done'), 260);
+
+// The sky is a baked cube map of 12,000 stars: a deterministic catalogue with
+// a magnitude power law, blackbody colours and a faint band, sampled along each
+// photon's asymptotic direction, so lensing bends and duplicates the same stars
+// it would bend in a real sky. It is built after the first frame so the page
+// paints before the catalogue is generated, and at half the face size on
+// phones, where the bake is a single-threaded pass over six square textures.
+function bakeSky() {
+  const small = window.innerWidth <= 600 || (navigator.hardwareConcurrency || 8) <= 4;
+  try {
+    renderer.setSky(buildStarCubemap({ size: small ? 512 : 1024, nebula: 0 }));
+    markDirty();
+  } catch (err) {
+    // The analytic star field in the shader stays in use; nothing to recover.
+    console.warn('Event Horizon: could not bake the sky, using the analytic star field', err);
+  }
+}
+setTimeout(bakeSky, 120);
 
 // expose a little state for the headless checks
 window.__blackhole = { state, renderer, cameraPosition };

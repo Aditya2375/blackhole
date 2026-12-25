@@ -58,6 +58,8 @@ uniform float uMaxSteps;
 uniform int   uDebug;
 
 uniform sampler2D uBB;
+uniform samplerCube uSky;      // baked star field, sqrt-encoded radiance
+uniform int   uSkyReady;       // 1 once the cube map is uploaded
 uniform float uBBMin;
 uniform float uBBMax;
 
@@ -151,19 +153,42 @@ vec3 starLayer(vec3 dir, float cells, float density, float gain, uint seed) {
   return blackbody(temp) * bright;
 }
 
-vec3 sky(vec3 dir) {
+// Fallback sky, used until the baked cube map arrives (or if a device cannot
+// build one): the same stars generated per ray instead of sampled from a
+// texture. It is sharper-edged than the catalogue, which is why the baked sky
+// is the one the page normally shows.
+vec3 starField(vec3 dir) {
   vec3 c = vec3(0.0);
   c += starLayer(dir, 24.0, 0.07, 7.0, 1u);
   c += starLayer(dir, 58.0, 0.045, 2.6, 7919u);
   c += starLayer(dir, 130.0, 0.04, 0.9, 104729u);
-  // A faint galactic band with dust lanes, tilted across the sky.
+  return c;
+}
+
+// A faint galactic band with dust lanes, tilted across the sky. Kept analytic
+// so the Nebula slider still works on top of the baked star catalogue.
+vec3 galacticBand(vec3 dir) {
   vec3 pole = normalize(vec3(0.31, 0.78, -0.54));
   float lat = dot(dir, pole);
   float band = exp(-pow(lat * 2.6, 2.0));
   float n = fbm(dir * 4.0, 4);
   float dust = smoothstep(0.45, 0.75, fbm(dir * 7.0 + 3.0, 3));
   vec3 tint = mix(vec3(0.55, 0.66, 0.95), vec3(1.0, 0.82, 0.6), clamp(0.5 + lat, 0.0, 1.0));
-  c += tint * band * (0.002 + 0.012 * n) * (1.0 - 0.7 * dust) * uNebula;
+  return tint * band * (0.002 + 0.012 * n) * (1.0 - 0.7 * dust) * uNebula;
+}
+
+// The sky along a photon's asymptotic direction. The cube map holds 12,000
+// stars baked with a magnitude power law and blackbody colours, stored as
+// sqrt(radiance) so 8 bits still carry a 1000:1 brightness range.
+vec3 sky(vec3 dir) {
+  vec3 c;
+  if (uSkyReady == 1) {
+    c = texture(uSky, dir).rgb;
+    c = c * c;
+  } else {
+    c = starField(dir);
+  }
+  c += galacticBand(dir);
   return c * uStarBrightness;
 }
 

@@ -65,7 +65,7 @@ function blackbodyApprox(temperature) {
   ];
 }
 
-export function buildStarCubemap({ size = FACE_SIZE, stars = 12000, seed = 20261211, nebula = 1 } = {}) {
+export function buildStarCubemap({ size = FACE_SIZE, stars = 24000, seed = 20261211, nebula = 1 } = {}) {
   const faces = [];
   for (let f = 0; f < 6; f++) faces.push(new Float32Array(size * size * 3));
 
@@ -81,7 +81,7 @@ export function buildStarCubemap({ size = FACE_SIZE, stars = 12000, seed = 20261
 
     // Magnitude distribution: N(m) ~ 10^(0.5 m), i.e. most stars are faint.
     const u = rand();
-    const flux = Math.pow(10, -0.4 * (-1.5 + 5.5 * Math.pow(u, 0.55)));
+    const flux = Math.pow(10, -0.4 * (-1.6 + 4.8 * Math.pow(u, 0.55)));
     const temperature = 2600 + 12000 * Math.pow(rand(), 2.1);
     const [r, g, b] = blackbodyApprox(temperature);
 

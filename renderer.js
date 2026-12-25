@@ -91,6 +91,7 @@ export class Renderer {
 
     this.hdrFormat = this.floatOK ? [gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT] : [gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE];
     this.lutTex = null;
+    this.skyTex = null;
     this.scale = 1;
     this.renderW = 0;
     this.renderH = 0;
@@ -121,6 +122,27 @@ export class Renderer {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     this.lutTex = tex;
     this.lutMeta = { min: lut.tMin, max: lut.tMax };
+  }
+
+  /** Upload the baked sky (six square faces) as a cube map with mipmaps. */
+  setSky(cubemap) {
+    const gl = this.gl;
+    if (this.skyTex) gl.deleteTexture(this.skyTex);
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_CUBE_MAP, tex);
+    for (let face = 0; face < 6; face++) {
+      gl.texImage2D(
+        gl.TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, gl.RGBA8,
+        cubemap.size, cubemap.size, 0, gl.RGBA, gl.UNSIGNED_BYTE, cubemap.faces[face]
+      );
+    }
+    gl.generateMipmap(gl.TEXTURE_CUBE_MAP);
+    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    this.skyTex = tex;
+    this.lastKey = '';
   }
 
   resize(cssWidth, cssHeight, dpr, scale) {
@@ -193,6 +215,10 @@ export class Renderer {
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.lutTex);
     gl.uniform1i(u('uBB'), 0);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_CUBE_MAP, this.skyTex);
+    gl.uniform1i(u('uSky'), 1);
+    gl.uniform1i(u('uSkyReady'), this.skyTex ? 1 : 0);
     gl.uniform1f(u('uBBMin'), this.lutMeta.min);
     gl.uniform1f(u('uBBMax'), this.lutMeta.max);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -281,7 +307,7 @@ export class Renderer {
       state.camPos.join(','), state.fov, state.diskInner, state.diskOuter, state.spin || 0,
       state.diskTemp, state.diskBrightness, state.turbulence,
       state.beaming, state.lensing, state.diskOn, state.starBrightness,
-      state.nebula, state.maxSteps, this.renderW, this.renderH,
+      state.nebula, state.maxSteps, this.renderW, this.renderH, this.skyTex ? 'sky' : 'analytic',
     ].join('|');
   }
 
@@ -295,6 +321,7 @@ export class Renderer {
       if (t) { gl.deleteTexture(t.tex); gl.deleteFramebuffer(t.fbo); }
     }
     if (this.lutTex) gl.deleteTexture(this.lutTex);
+    if (this.skyTex) gl.deleteTexture(this.skyTex);
     if (this.vao) gl.deleteVertexArray(this.vao);
     this._locs.clear();
   }
