@@ -417,19 +417,19 @@ is blue-dominant by 1.9:1, and 5772 K matches the solar spectrum.
 
 ## 11. The sky
 
-The sky is baked once into a cube map (`starfield.js`): 12 000 stars with a
+The sky is baked once into a cube map (`starfield.js`): 24 000 stars with a
 magnitude power law `N(m) ∝ 10^{0.5m}` (many faint, few bright), blackbody
 colours, and a galactic band with dust lanes. Channels are stored as
 `√radiance` in 8 bits and squared in the shader, which keeps a 1000:1 brightness
 range in a plain RGBA texture. The shader samples it along each photon's
 asymptotic direction, so lensing bends and duplicates the same stars.
 
-An analytic star field (one star per cell of a spherical grid, hashed) was
-built and then reverted: at the resolutions used for verification the stars
-read as small blocks, because a star whose angular size is tied to the pixel
-size is only one or two pixels across. It is the right long-term design — no
-24 MB texture and no load stall — but it needs a proper reconstruction filter
-before it can replace the cube map.
+An analytic star field (one star per cell of a spherical grid, hashed) exists
+in the shader and is what the page draws before the bake lands, and what a
+device falls back to if the bake fails. It is not the shipped sky: at the
+resolutions used for verification its stars read as small blocks, because a
+star whose angular size is tied to the pixel size is only one or two pixels
+across. The cube map is the sky the page shows.
 
 ---
 

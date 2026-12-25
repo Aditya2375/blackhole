@@ -70,10 +70,13 @@ static observer, a circular orbit, and a radial free fall from rest at 50 rs,
 where the probe's own clock stays finite while the distant clock reading runs
 away logarithmically at the horizon.
 
-**The sky.** A baked cube map of 12,000 stars with a magnitude power law and
+**The sky.** A baked cube map of 24,000 stars with a magnitude power law and
 blackbody colours, plus a galactic band with dust. It is sampled along each
 photon's asymptotic direction, so the same stars appear smeared into arcs and
-duplicated inside the Einstein ring.
+duplicated inside the Einstein ring. The catalogue is generated once, after the
+first frame, so the page paints before the bake; until it lands the shader falls
+back to an analytic star field, which is sharper and blockier, and that fallback
+is also what a device gets if the bake ever fails.
 
 ## Using it
 

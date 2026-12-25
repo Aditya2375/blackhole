@@ -1,3 +1,33 @@
+# Patch notes — v2.2
+
+## Fixed
+
+- **The sky.** The page had been drawing the analytic star field, whose stars
+  read as blocks and dashes at verification resolutions, while the README and
+  `WALKTHROUGH.md` both described the baked catalogue and `starfield.js` sat
+  in the repository unused. The baked cube map is wired back in through
+  `Renderer.setSky`, sampled along each photon's asymptotic direction. The
+  analytic field stays in the shader as the pre-bake and failure fallback, so a
+  device that cannot build the texture still gets a sky.
+
+## Changed
+
+- **Catalogue.** Rebuilt at 24,000 stars with a slightly brighter faint end, so
+  the field reads as a sky rather than a scatter of points. The bake runs after
+  the first frame, in about 240 ms at 1024 square, and the still re-converges
+  once it lands.
+- **Galactic band.** Kept analytic, on top of the baked stars, so the Nebula
+  slider still does something.
+
+## Added
+
+- **Content-Security-Policy.** The page now sends `default-src 'none'` with
+  `script-src 'self'`, `style-src 'self'`, `img-src 'self' data:`,
+  `connect-src 'none'`, `base-uri 'none'` and `form-action 'none'`. The page
+  makes no network requests at all; the policy makes that structural.
+
+---
+
 # Patch notes — v2.1
 
 ## Fixed
